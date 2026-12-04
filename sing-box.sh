@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.40 (2026.11.29)"
+MY_VERSION="v1.0.41 (2026.12.04)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -398,6 +398,14 @@ declare -A MSG=(
   [change_config]="Modify node configuration|修改节点配置"
   [check_update]="Sync Sing-box and Argo to the latest version|同步 Sing-box 和 Argo 至最新版本"
   [update_script]="Upgrade script to the latest version|升级脚本至最新版本"
+  [test_try_tunnel]="Test temporary tunnel|临时隧道测试"
+  [try_tunnel_not_enabled]="Argo is not enabled, no tunnel to test.|Argo 未开启，没有隧道可测。"
+  [try_tunnel_alive_try]="Temporary tunnel is working (%s)|临时隧道正常（%s）"
+  [try_tunnel_alive_fixed]="Fixed tunnel is working (%s)|固定隧道正常（%s）"
+  [try_tunnel_dead_try]="Temporary tunnel is down (%s)|临时隧道失效（%s）"
+  [try_tunnel_dead_fixed]="Fixed tunnel is down (%s)|固定隧道失效（%s）"
+  [try_tunnel_log_dead]="Argo log shows: Tunnel not found|Argo 日志显示：Tunnel not found"
+  [try_tunnel_goto_menu5]="Go to menu 5 to reconfigure the Argo tunnel.|请到菜单 5 重新配置 Argo 隧道。"
   [customer_menu]="Customer node management|客户节点管理"
   [cust_modify_nodes]="Modify customer nodes|修改客户节点"
   [cust_pick_protos]="Choose the nodes for this customer (all 19 protocols):|请选择给这个客户的节点（全部 19 种协议）："
@@ -7971,6 +7979,53 @@ update_script() {
   msg_ok "$done_line"
 }
 # ---------------------------------------------------------------------------
+# v1.0.41 (new): manual temporary-tunnel test (menu 15). On-demand
+# only — it never runs on menu open and never changes anything
+# (no restart, no config change, no domain or port change). It
+# fetches the admin subscription through the tunnel domain
+# (HTTP 200 = alive); on failure it also checks the argo journal
+# (last 24h) for "Tunnel not found" as a secondary signal. It
+# only reports the result; if the tunnel is dead the user
+# reconfigures it manually from menu 5.
+test_try_tunnel() {
+  local domain="${WIZ_ARGO_DOMAIN:-}"
+  local kind="${WIZ_ARGO:-no}"
+  if { [ "$kind" != "try" ] && [ "$kind" != "token" ]; } || [ -z "$domain" ]; then
+    msg_warn "$(tr_text try_tunnel_not_enabled)"
+    return 0
+  fi
+  local url="https://${domain}/sub"
+  [ -n "${WIZ_UUID:-}" ] && url="https://${domain}/${WIZ_UUID}/sub"
+  local code="000"
+  if command -v curl >/dev/null 2>&1; then
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" 2>/dev/null || echo 000)"
+  fi
+  local line=""
+  if [ "$code" = "200" ]; then
+    if [ "$kind" = "try" ]; then
+      printf -v line "$(tr_text try_tunnel_alive_try)" "$domain"
+    else
+      printf -v line "$(tr_text try_tunnel_alive_fixed)" "$domain"
+    fi
+    msg_ok "$line"
+    return 0
+  fi
+  # Fetch failed: secondary signal from the argo journal.
+  local log_dead=0
+  if command -v journalctl >/dev/null 2>&1 && journalctl -u argo --since "24 hours ago" --no-pager 2>/dev/null | grep -q "Tunnel not found"; then
+    log_dead=1
+  fi
+  if [ "$kind" = "try" ]; then
+    printf -v line "$(tr_text try_tunnel_dead_try)" "$domain"
+  else
+    printf -v line "$(tr_text try_tunnel_dead_fixed)" "$domain"
+  fi
+  msg_err "$line"
+  [ "$log_dead" = "1" ] && msg_warn "$(tr_text try_tunnel_log_dead)"
+  msg_warn "$(tr_text try_tunnel_goto_menu5)"
+  return 0
+}
+# ---------------------------------------------------------------------------
 # 18. Uninstall
 # ---------------------------------------------------------------------------
 run_uninstall() {
@@ -8918,6 +8973,9 @@ main_menu() {
       # 13. 安装 TCP brutal  14. 升级脚本至最新版本 (cj --update-script)
       #     — menu 14 is separate from menu 7 (menu 7 only upgrades
       #     the sing-box / Argo binaries).
+      # 15. 临时隧道测试 (manual only: tests the Argo tunnel and
+      #     reports alive/dead; never auto-fixes, never runs on
+      #     menu open — if dead the user reconfigures from menu 5).
       options=(
         "1. $(tr_text view_nodes) (cj -n)"
         "2. $(tr_text customer_menu)"
@@ -8933,9 +8991,10 @@ main_menu() {
         "12. $(tr_text subscribe_tool)"
         "13. $(tr_text hy2_tool)"
         "14. $(tr_text update_script) (cj --update-script)"
+        "15. $(tr_text test_try_tunnel)"
         "0. $(tr_text exit_menu)"
       )
-      actions=(show_nodes customer_menu toggle_sb toggle_argo change_argo change_config show_version speed change_proto uninstall argo_tool sub_tool hy2_tool update_script)
+      actions=(show_nodes customer_menu toggle_sb toggle_argo change_argo change_config show_version speed change_proto uninstall argo_tool sub_tool hy2_tool update_script test_try_tunnel)
     else
       options=(
         "1. $(tr_text fast_install)"
@@ -8971,6 +9030,7 @@ main_menu() {
             change_config) change_config_menu ;;
             show_version) show_version; pause ;;
             update_script) update_script; pause ;;
+            test_try_tunnel) test_try_tunnel; pause ;;
             customer_menu) customer_menu ;;
             speed) run_speed_test; pause ;;
             change_proto) change_protocols_menu ;;

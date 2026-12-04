@@ -1,9 +1,9 @@
 # BOSS J 一键安装脚本 — 菜单预览（MENU PREVIEW）
 
-> **状态：v1.0.40。菜单与 `sing-box.sh`（v1.0.40）一致，已安装主菜单按用户发的原版改好，子菜单按常见一键脚本的菜单对过，新增 `cj` 快捷命令；系统信息整块加粗绿色，主菜单和所有子菜单的选项都是加粗黄色，子菜单标题加粗绿色，「请选择：」提示是绿色。**
+> **状态：v1.0.41。菜单与 `sing-box.sh`（v1.0.41）一致，已安装主菜单按用户发的原版改好，子菜单按常见一键脚本的菜单对过，新增 `cj` 快捷命令；系统信息整块加粗绿色，主菜单和所有子菜单的选项都是加粗黄色，子菜单标题加粗绿色，「请选择：」提示是绿色。**
 > State: for confirmation only. The full script will be produced after the user confirms this preview.
 >
-> - 脚本文件：`~/workspace/sing-box-own/sing-box.sh`（v1.0.40 (2026.11.29)，sing-box 默认版本 1.14.4）
+> - 脚本文件：`~/workspace/sing-box-own/sing-box.sh`（v1.0.41 (2026.12.04)，sing-box 默认版本 1.14.4）
 > - 说明文件：`~/workspace/sing-box-own/README.md`，许可证：`~/workspace/sing-box-own/LICENSE`（MIT）
 > - 本预览文件：`~/workspace/sing-box-own/MENU_PREVIEW.md`
 > - 预览依据：已逐个核对脚本里的 `pick_language()`、`print_header()`、`main_menu()`、`show_protocol_picker()`、`ask_wizard_*()`、`run_install()`、`change_config_menu()`、`change_ports_menu()`、`change_protocols_menu()`、`custom_route_menu()`、`change_argo_menu()`、`export_list()`、`show_version()`、`update_script()`、`run_uninstall()`。凡是预览与脚本不一致的地方，都在文末「⚠️ 预览与脚本当前草稿的差异」里标出，不藏着。
@@ -11,7 +11,7 @@
 >
 > **新安装命令：** 普通安装（出菜单，自己选）：`bash <(wget -qO- https://raw.githubusercontent.com/caoj8898-tech/jiaoben/main/sing-box.sh)`；一键快速安装（英文）：`bash <(wget -qO- https://raw.githubusercontent.com/caoj8898-tech/jiaoben/main/sing-box.sh) -K`。仓库必须是公开的才能用这个链接拉到，私有会 404。
 >
-> **本次修改（v1.0.40）：三件事。1）修 Shadowsocks 3 种协议（Shadowsocks、Shadowsocks 2022、Shadowsocks 2022 AES-256）的节点链接。v1.0.39 把这 3 种入站改成多用户后，链接里只放了一个密码；sing-box 多用户 Shadowsocks 2022 要的是 `主密码:用户密码`（iPSK），只给一个密码解密失败、节点超时。改完管理员链接是 `主密码:主密码`，客户链接是 `主密码:客户密码`；Clash 订阅和 sing-box 客户端 JSON 里的密码也一起改了。入站配置、客户记录、密码的值都没动。改完要重新同步订阅，旧链接连不上。2）修菜单 2 → 5 一次加多个未安装协议时报“新协议安装失败，客户未做任何修改”：装新协议时 Reality 私钥没从磁盘恢复，Reality 入站写了空私钥，`sing-box check` 报错回滚；现在装协议和重新生成配置时都会先恢复私钥，没装过 Reality 的机器现生成一把。3）修改客户节点的删除、增加两步都能输 `all`：删除输 all 删光该客户全部节点，增加输 all 加上列表里全部可加节点（没装的先装再分）；删光后客户记为“无节点”，订阅是空的，不会变回“全部”。其余没动：v1.0.39 的全部 19 种协议分给客户、v1.0.38 的 IFS 修复、v1.0.37 的客户分节点、v1.0.36 的菜单 13 子菜单和卸载、v1.0.35 的自动重试、v1.0.34 的菜单 13 提示修复、v1.0.33 的版本比大小、v1.0.32 的 `mv` 替换、v1.0.31 的备份、v1.0.30 的 8 项功能，都在。**
+> **本次修改（v1.0.41）：一件事。新增菜单 15「临时隧道测试」：手动测一下当前 Argo 隧道通不通，只在选 15 的时候才测，不会在打开菜单时自动测，也不改任何东西（不重启服务、不改配置、不换域名、不换端口）；通了显示绿色「临时隧道正常（域名）」，不通显示红色「临时隧道失效（域名）」并提示去菜单 5 手动换隧道。其余没动：v1.0.40 的全部内容（19 种协议、客户功能、菜单 14 拒绝降级、Hy2 默认 200/1000、节点名 `<J>`），一个字节没动。**
 
 ---
 
@@ -104,7 +104,7 @@ Choose an option: _
 
 ```
 ================================================================================
- Script version: v1.0.40 (2026.11.29)
+ Script version: v1.0.41 (2026.12.04)
  What's new: quick install, subscription, Argo, port hopping, WARP
  System information:
         Operating system: Ubuntu 24.04.5 LTS
@@ -164,7 +164,7 @@ Choose an option: _
 
 ---
 
-## 3. 已安装时主菜单（1–14 + 0）+ 顶部状态栏
+## 3. 已安装时主菜单（1–15 + 0）+ 顶部状态栏
 
 **函数：`main_menu()` + `print_header()`。装好后每次运行 `cj` 或 `bash sing-box.sh` 都显示这个。**
 
@@ -172,7 +172,7 @@ Choose an option: _
 
 ```
 ================================================================================
- Script version: v1.0.40 (2026.11.29)
+ Script version: v1.0.41 (2026.12.04)
  What's new: quick install, subscription, Argo, port hopping, WARP
  System information:
         Operating system: Ubuntu 24.04.5 LTS
@@ -208,6 +208,7 @@ Choose an option: _
  12. 升级 sba 组件 (argo + sing-box)
  13. TCP Brutal 管理
  14. 升级脚本至最新版本 (cj --update-script)
+ 15. 临时隧道测试
  0. 退出
                                                                   累计运行 12 次
 
@@ -217,7 +218,7 @@ Choose an option: _
 英文（English — same numbers, English labels）：
 
 ```
- Script version: v1.0.40 (2026.11.29)
+ Script version: v1.0.41 (2026.12.04)
  What's new: quick install, subscription, Argo, port hopping, WARP
  System information:
         Operating system: Ubuntu 24.04.5 LTS
@@ -252,13 +253,14 @@ Choose an option: _
  12. Upgrade sba components (argo + sing-box)
  13. TCP Brutal management
  14. Upgrade script to the latest version (cj --update-script)
+ 15. Test temporary tunnel
  0. Exit
                                                                   Total runs: 12
 ```
 
 > 顶部状态栏说明 / Header explained：
 >
-> - `Script version`：机器上装的脚本版本 `v1.0.40 (2026.11.29)`（读 `/etc/sing-box/installer.sh` 里的版本号；全新安装时才显示正在运行的版本）。正在运行的版本比装的新时，下面多一行黄色提示「已有新版本 vX.Y.Z 未安装，选 14 升级」。
+> - `Script version`：机器上装的脚本版本 `v1.0.41 (2026.12.04)`（读 `/etc/sing-box/installer.sh` 里的版本号；全新安装时才显示正在运行的版本）。正在运行的版本比装的新时，下面多一行黄色提示「已有新版本 vX.Y.Z 未安装，选 14 升级」。
 > - `What's new`：固定一行 `quick install, subscription, Argo, port hopping, WARP`。
 > - `System information`：整块加粗绿色；操作系统、内核、处理器架构、虚拟化（`systemd-detect-virt` 测不到时显示 `unknown`，`none` 显示为 `bare-metal`）。
 > - `IPv4` / `IPv6`：公网 IP，后面跟国家中文名和网络运营商名，三列对齐（IP、国家、运营商，例如 `170.9.26.154         美国          (Oracle Corporation)`；从公开 IP 库查的 ISP 和国家，查不到就不显示；后面跟 `WARP` / `WARP+` 表示走了 WARP；测不到就留空；显示的是网络运营商，不是 VPS 转售品牌）。
@@ -875,8 +877,8 @@ No upgrade required.
 菜单 7（`cj -v`）只同步 sing-box 和 Argo 的**二进制**，不更新脚本本身；脚本升级是独立的菜单 14：
 
 ```
-脚本版本: v1.0.40 (2026.11.29)
-脚本已更新到 v1.0.40 (2026.11.29)，配置和订阅已用新版重新生成。
+脚本版本: v1.0.41 (2026.12.04)
+脚本已更新到 v1.0.41 (2026.12.04)，配置和订阅已用新版重新生成。
 ```
 
 流程：从仓库拉最新 `sing-box.sh`（`https://raw.githubusercontent.com/caoj8898-tech/jiaoben/main/sing-box.sh`），`bash -n` 校验语法、**先对新脚本做冒烟测试**、确认版本号和**机器上装的**版本不一样（版本号按 `sort -V` 比，同版拒绝、旧版也拒绝），才备份当前 `/etc/sing-box/installer.sh`（备份名带旧版本号，如 `installer.sh.bak-v1.0.23`），替换成新版，再重新执行**新版**脚本来重新生成全部配置（全部入站 + nginx 配置 + 基础配置 + Argo daemon，`sing-box check` 校验通过后重载 sing-box 和 nginx），最后重新输出一次节点列表、重新生成订阅；已经是最新版就提示「脚本已是最新版本。」不动任何文件；下载失败或校验不过就提示失败、保持当前版本。重新生成时任何一步失败都会报出失败步骤、把备份的旧脚本和旧配置恢复回来、提示「本次升级已回滚，当前仍是旧版脚本」，不打印成功提示。升级时还会对账 Argo 凭证（Token 和 JSON 双份文件只留一个）。`install.env` / `selected.env` / `ports.env`、UUID、端口、隧道都不动，只换脚本文件；新脚本下次运行 `sb` 时生效。
