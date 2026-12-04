@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.41 (2026.12.04)"
+MY_VERSION="v1.0.40 (2026.11.29)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -601,16 +601,6 @@ declare -A MSG=(
   [argo_sync_done]="Argo domain updated to %s; subscription re-exported.|Argo 域名已更新为 %s，订阅已重新生成。"
   [tunnel_fixed]="Fixed tunnel|固定隧道"
   [tunnel_try]="Temporary tunnel|临时隧道"
-  # --- v1.0.41: Argo tunnel-dead detection (menu header + one-key fix) ---
-  [argo_tunnel_dead_try]="try tunnel dead|try隧道失效"
-  [argo_tunnel_dead_fixed]="Fixed tunnel dead|固定隧道失效"
-  [argo_tunnel_dead_warn_try]="Argo temporary tunnel is dead; CF nodes cannot connect.|检测到 Argo 临时隧道已失效，CF 节点无法连接。"
-  [argo_tunnel_dead_warn_fixed]="Argo fixed tunnel is dead; CF nodes cannot connect.|检测到 Argo 固定隧道已失效，CF 节点无法连接。"
-  [argo_tunnel_fix_ask_try]="Fix now? Restart Argo to get a new tunnel and sync the subscription.|是否立即修复？重启 Argo 获取新隧道并同步订阅。"
-  [argo_tunnel_fix_ask_fixed]="Fix now? Restart Argo to reconnect (domain unchanged).|是否立即修复？重启 Argo 重新连接（域名不变）。"
-  [argo_tunnel_fix_prompt]="Enter y to fix, n to skip [y/N]:|请输入 y 修复，n 跳过 [y/N]:"
-  [argo_tunnel_fix_failed]="Failed to repair the Argo tunnel. Check 'systemctl status argo'.|修复 Argo 隧道失败，请检查 systemctl status argo。"
-  [argo_tunnel_fix_reconnected]="Argo tunnel reconnected; CF nodes should work again.|Argo 已重新连接，CF 节点应已恢复。"
   # --- v1.0.24 (Batch B: Argo credential validation / API creation) ---
   [argo_auth_empty]="Argo credential is empty. Please paste the token or JSON again.|Argo 凭证为空，请重新粘贴 Token 或 JSON。"
   [argo_auth_bad]="That Argo credential does not look valid. Paste a tunnel token (starts with eyJ), a JSON credential (contains TunnelSecret), or a Cloudflare API token.|Argo 凭证格式不正确，请粘贴隧道 Token（以 eyJ 开头）、JSON 凭证（包含 TunnelSecret）或 Cloudflare API 令牌。"
@@ -4012,94 +4002,6 @@ resolve_fixed_domain() {
   # Keep tunnel.yml in sync so the fallback stays correct.
   [ -s "${SB_HOME}/tunnel.yml" ] && write_argo_tunnel_yml
   printf '%s' "$domain"
-}
-
-# v1.0.41: is the Argo tunnel actually alive? The argo service can
-# be "active" while its tunnel is dead — a try tunnel Cloudflare
-# deleted keeps the process retrying ("Tunnel not found" in the log)
-# but no CF node connects. Returns 0 = alive, 1 = dead. Primary
-# check: fetch the admin subscription through the tunnel domain
-# (HTTP 200 proves the whole path: CF edge -> tunnel -> nginx ->
-# sing-box). Fallback: "Tunnel not found" in the argo journal in
-# the last 24h. Only runs when Argo is enabled and a tunnel domain
-# is configured; a stopped service is reported by the header as
-# "stopped", not as a dead tunnel. Never blocks the menu:
-# curl --max-time 5, journalctl with --since + grep -q.
-argo_tunnel_alive() {
-  load_install_env 2>/dev/null || return 0
-  case "${WIZ_ARGO:-no}" in try|token) ;; *) return 0 ;; esac
-  local domain="${WIZ_ARGO_DOMAIN:-}" uuid="${WIZ_UUID:-}"
-  [ -n "$domain" ] || return 0
-  svc_is_active argo 2>/dev/null || return 0
-  local code=""
-  if [ -n "$uuid" ] && command -v curl >/dev/null 2>&1; then
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "https://${domain}/${uuid}/sub" 2>/dev/null || true)"
-    [ "$code" = "200" ] && return 0
-    # A real HTTP status (4xx/5xx) means the tunnel answered but
-    # the path is broken: dead. An empty/000 code means curl never
-    # got an answer (timeout/DNS) — fall through to the log check
-    # instead of calling it dead on a possibly local network blip.
-    case "$code" in ""|000) ;; *) return 1 ;; esac
-  fi
-  if command -v journalctl >/dev/null 2>&1; then
-    if journalctl -u argo --since "24 hours ago" --no-pager 2>/dev/null | grep -q 'Tunnel not found'; then
-      return 1
-    fi
-  fi
-  return 0
-}
-
-# v1.0.41: one-key fix for a dead Argo tunnel. Called once when the
-# interactive menu opens and argo_tunnel_alive() says the tunnel is
-# dead (ARGO_TUNNEL_DEAD=1). Default N (empty input = skip). On y:
-# restart argo; try tunnels wait for the new domain (up to ~30s)
-# then re-sync the domain + subscription + nginx config; fixed
-# tunnels wait for the service to come back (domain unchanged).
-# Every step is best-effort and failures only warn — the menu is
-# never blocked. On success ARGO_TUNNEL_DEAD is cleared so the next
-# menu redraw shows Argo green again.
-prompt_argo_tunnel_fix() {
-  [ "${ARGO_TUNNEL_DEAD:-0}" = "1" ] || return 0
-  local is_try=0 line=""
-  [ "${WIZ_ARGO:-no}" = "try" ] && is_try=1
-  if [ "$is_try" = "1" ]; then
-    msg_err "! $(tr_text argo_tunnel_dead_warn_try)"
-    msg_err "  $(tr_text argo_tunnel_fix_ask_try)"
-  else
-    msg_err "! $(tr_text argo_tunnel_dead_warn_fixed)"
-    msg_err "  $(tr_text argo_tunnel_fix_ask_fixed)"
-  fi
-  local ans=""
-  printf '\033[33m\033[01m  %s\033[0m ' "$(tr_text argo_tunnel_fix_prompt)"
-  IFS= read -r ans || ans=""
-  case "$ans" in y|Y) ;; *) return 0 ;; esac
-  svc restart argo 2>/dev/null || true
-  if [ "$is_try" = "1" ]; then
-    local new_domain=""
-    new_domain="$(wait_try_domain || true)"
-    if [ -n "$new_domain" ]; then
-      sync_argo_domain >/dev/null 2>&1 || true
-      export_list >/dev/null 2>&1 || true
-      write_nginx_conf >/dev/null 2>&1 || true
-      printf -v line "$(tr_text argo_sync_done)" "$new_domain"
-      msg_ok "$line"
-      ARGO_TUNNEL_DEAD=0
-    else
-      msg_err "$(tr_text argo_tunnel_fix_failed)"
-    fi
-  else
-    local i=0
-    for i in $(seq 1 10); do svc_is_active argo 2>/dev/null && break; sleep 1; done
-    if svc_is_active argo 2>/dev/null; then
-      sync_argo_domain >/dev/null 2>&1 || true
-      export_list >/dev/null 2>&1 || true
-      write_nginx_conf >/dev/null 2>&1 || true
-      msg_ok "$(tr_text argo_tunnel_fix_reconnected)"
-      ARGO_TUNNEL_DEAD=0
-    else
-      msg_err "$(tr_text argo_tunnel_fix_failed)"
-    fi
-  fi
 }
 
 # v1.0.16: `cj --sync-argo` — refresh the try-tunnel domain.
@@ -8295,20 +8197,7 @@ print_header() {
   local tunnel_label="" argo_extra=""
   tunnel_label="$(argo_tunnel_label)"
   [ -n "$tunnel_label" ] && argo_extra=" $tunnel_label"
-  if [ "${ARGO_TUNNEL_DEAD:-0}" = "1" ] && [ "$ARGO_RUNNING" = "running" ]; then
-    # v1.0.41: tunnel dead — only the status word and the tunnel
-    # part go red (bold); version and memory stay green as when
-    # alive. The line format is otherwise unchanged. The tunnel
-    # kind falls back to install.env (same as argo_tunnel_label)
-    # so the word and the label can never disagree.
-    local dead_word="" _argo_kind="${WIZ_ARGO:-}"
-    [ -n "$_argo_kind" ] || _argo_kind="$(grep '^WIZ_ARGO=' "${SB_HOME}/install.env" 2>/dev/null | cut -d"'" -f2)"
-    if [ "$_argo_kind" = "try" ]; then dead_word="$(tr_text argo_tunnel_dead_try)"; else dead_word="$(tr_text argo_tunnel_dead_fixed)"; fi
-    printf -v line '\tArgo:     \033[31m\033[01m%-11s\033[32m\033[01m %-18s %s%s\033[31m\033[01m%s\033[0m' "$dead_word" "${ARGO_VERSION_INSTALLED:-$(tr_text status_not_installed)}" "$argo_mem_label" "$argo_mem" "$argo_extra"
-    printf '\033[32m\033[01m%s\n' "$line"
-  else
-    printf -v line '\tArgo:     %-11s %-18s %s%s%s' "$(status_word "$ARGO_RUNNING")" "${ARGO_VERSION_INSTALLED:-$(tr_text status_not_installed)}" "$argo_mem_label" "$argo_mem" "$argo_extra"; c_green "$line"
-  fi
+  printf -v line '\tArgo:     %-11s %-18s %s%s%s' "$(status_word "$ARGO_RUNNING")" "${ARGO_VERSION_INSTALLED:-$(tr_text status_not_installed)}" "$argo_mem_label" "$argo_mem" "$argo_extra"; c_green "$line"
   printf '\n'
   printf -v line '\tNginx:    %-11s %-18s %s%s' "$(status_word "$NGINX_RUNNING")" "${NGINX_VERSION_INSTALLED:-$(tr_text status_not_installed)}" "$nginx_mem_label" "$nginx_mem"; c_green "$line"
   printf '================================================================================\n\n'
@@ -9012,22 +8901,9 @@ customer_menu() {
 }
 # The two menus share one loop; the option list depends on install state.
 main_menu() {
-  local argo_dead_prompt_done=0
   while true; do
     refresh_status
-    # v1.0.41: check the Argo tunnel once per menu process (the
-    # HTTP probe takes up to 5s; it must not run on every redraw).
-    # print_header below reads ARGO_TUNNEL_DEAD to colour the Argo
-    # line; the one-key fix prompt runs once, right after the
-    # first header.
-    if [ "$argo_dead_prompt_done" = "0" ]; then
-      if argo_tunnel_alive; then ARGO_TUNNEL_DEAD=0; else ARGO_TUNNEL_DEAD=1; fi
-    fi
     print_header
-    if [ "$argo_dead_prompt_done" = "0" ]; then
-      argo_dead_prompt_done=1
-      prompt_argo_tunnel_fix || true
-    fi
     bump_run_count
     local -a options=() actions=()
     if [ "$IS_INSTALLED" = "1" ]; then
