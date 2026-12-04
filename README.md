@@ -1,4 +1,4 @@
-# BOSS J 一键安装脚本（v1.0.40）
+# BOSS J 一键安装脚本（v1.0.41）
 
 BOSS J 一键安装 / 管理脚本。菜单、安装流程和命令行用法对标常见的 sing-box 一键脚本，但**代码全部是重新写的**，没有复制原版脚本的代码。
 
@@ -341,20 +341,25 @@ bash sing-box.sh -f /root/install.conf
 
 菜单选 10 或运行 `cj -u`。和原版一样，卸载本身不做“确定吗”确认，停服务、删服务文件、清端口跳跃 NAT、按记录删防火墙规则、删 nginx 订阅配置、删 `/etc/sing-box` 和快捷命令 `/usr/local/bin/cj` 后直接完成；卸载还会停掉并删掉 `sb-sync-argo` 定时器（以前卸载后定时器还留着，每 5 分钟跑一次已经删掉的脚本）、删掉 cloudflared 和 wgcf 二进制、清掉防火墙持久化记录。注意：如果 ArgoX / sba 用的是同一个 `/usr/local/bin/cloudflared`，卸载后它们也要重装一次。过程中只问两件事（都默认不删）：装了 Nginx 时问是否一并卸载 Nginx，装了 fcgiwrap / spawn-fcgi 时问是否一并卸载。`cj -u` 命令行方式跳过这两问。
 
+## v1.0.41 改了什么
+
+- **Argo 隧道死了，菜单能看出来了，还能一键修**：以前 Argo 进程活着、隧道已经死了（临时隧道被 Cloudflare 删了，日志里刷 `Tunnel not found`），菜单头还显示“开启”，CF 节点全超时了都不知道。现在每次进菜单会先拿隧道域名拉一次管理员订阅，能拉到（HTTP 200）就是活的，拉不到或日志里 24 小时内有 `Tunnel not found` 就是死了：菜单头 Argo 那行只把“开启”换成红色的“try隧道失效”（固定隧道是“固定隧道失效”），括号里的隧道域名也标红，版本号和内存占用原样不动；下面还会问要不要一键修复，按 y 自动重启 Argo（临时隧道拿新域名、同步订阅，固定隧道重连、域名不变），按 n 或直接回车就跳过，只看菜单。Argo 没开或没配隧道域名时不检测、不提示。
+
 ## v1.0.40 改了什么
 
 - **修了 Shadowsocks 3 种协议的节点链接（都超时的问题）**：v1.0.39 把 Shadowsocks、Shadowsocks 2022 AES-256、Shadowsocks 2022 这 3 种协议的入站改成了多用户（顶层密码是管理员主密钥，下面 `users` 里是管理员 + 每个客户），但生成的节点链接里只放了一个密码。sing-box 的多用户 Shadowsocks 2022 用的是身份密钥（iPSK）：客户端密码必须是 `主密码:用户密码`（冒号连起来），只给一个密码解密失败，服务器日志报 `invalid request`，客户端看到的就是超时。管理员的链接和客户的链接都中招了。这版把 3 种协议的链接密码都改成 `主密码:用户密码`：管理员自己的链接是 `主密码:主密码`，客户的链接是 `主密码:客户密码`。Clash 订阅和 sing-box 客户端 JSON 里的 Shadowsocks 密码也一起改了。入站配置本身没错，一个字节没动；密码的值也没变，只是链接里的写法变了。改完要重新同步订阅（`cj -n` 重新生成，客户端重新拉订阅），旧链接里的单个密码连不上。
-- **修了菜单 2 → 5 一次加多个未安装协议时报“新协议安装失败，客户未做任何修改”**：根因是 Reality 私钥没恢复。`load_install_env` 只从 `install.env` 恢复了 Reality 公钥，私钥（`REALITY_PRIV_KEY`）在新开的菜单进程里一直是空的；装新协议（`cust_install_protocols`）直接调 `write_inbound` 写了 7 种 Reality 入站，私钥字段全是空字符串，`sing-box check` 报 `invalid private key`，于是回滚、整个修改取消。菜单 9（改协议）和升级后重新生成（`post_update_regen`）都有“先从磁盘恢复私钥、没有就现生成”这一步，只有装新协议这条路漏了。修法就是按同样的路子补上：装新协议前、以及每次重新生成客户配置（`regen_customer_configs`）前，都先恢复私钥。跟“一次加 12 个”没关系——沙箱里复现过，v1.0.39 只加 1 个 Reality 协议也一样失败。同样漏了的还有改端口、改配置那两处（改完 Reality 入站也会写空私钥），那是以前就有的老问题，这版没动，记在这里。
+- **修了菜单 2 → 5 一次加多个未安装协议时报“新协议安装失败，客户未做任何修改”**：根因是 Reality 私钥没恢复。`load_install_env` 只从 `install.env` 恢复了 Reality 公钥，私钥（`REALITY_PRIV_KEY`）在新开的菜单进程里一直是空的；装新协议（`cust_install_protocols`）直接调 `write_inbound` 写了 7 种 Reality 入站，私钥字段全是空字符串，`sing-box check` 报 `invalid private key`，于是回滚、整个修改取消。菜单 9（改协议）和升级后重新生成（`post_update_regen`）都有“先从磁盘恢复私钥、没有就现生成”这一步，只有装新协议这条路漏了。修法就是按同样的路子补上：装新协议前、以及每次重新生成客户配置（`regen_customer_configs`）前，都先恢复私钥；磁盘上没有私钥文件时，现生成一把——生成前要同时看已装的协议和这次新加的协议（只看已装的会漏：从来没装过 Reality 的机器，已装列表里没有 Reality，就不会生成，新装的 Reality 入站还是空私钥、照样失败）。跟“一次加 12 个”没关系——沙箱里复现过，v1.0.39 只加 1 个 Reality 协议也一样失败。同样漏了的还有改端口、改配置那两处（改完 Reality 入站也会写空私钥），那是以前就有的老问题，这版没动，记在这里。
 - **修改客户节点的删除、增加两步都能输 `all`**：删除输 `all` = 删掉该客户当前全部节点；增加输 `all` = 加上列表里全部可加节点（没装的按老路子先装到服务器上、再分给客户）。提示文字里写明了可以输 `all`（只认整个词 `all`，单个 `a` 还是无效输入）。删光后客户在 `customers.env` 里记为 `none`，不是空串——因为空串的意思是“全部协议”，存成空串删光就变回全部了；`none` 不匹配任何协议，客户的订阅就是空的，入站里也没有他，停用/启用/查看都正常。之后再从 `none` 加节点（包括再输 `all`）也正常。
 
 ## v1.0.40 测试记录
 
-测试方法是在沙箱里抽出真的函数跑（`customer_modify_nodes`、`cust_install_protocols`、`build_link_for`、`clash_proxy_for`、`singbox_outbound_for`、`write_customer_subs`、`load_install_env` 都是脚本里的原函数），再加真 sing-box 1.14.4 起服务端、做客户端逐个协议握手并走流量，不写 `/etc/sing-box`、不改系统、不装到真机。**本版新增的测试：功能 55 项、连通性 76 项次，全部通过，0 失败。**
+测试方法是在沙箱里抽出真的函数跑（`customer_modify_nodes`、`cust_install_protocols`、`build_link_for`、`clash_proxy_for`、`singbox_outbound_for`、`write_customer_subs`、`load_install_env` 都是脚本里的原函数），再加真 sing-box 1.14.4 起服务端、做客户端逐个协议握手并走流量，不写 `/etc/sing-box`、不改系统、不装到真机。**本版新增的测试：功能 55 项、无密钥 10 项、连通性 76 项次，全部通过，0 失败。**
 
 - **复现对照（v1.0.39 代码）**：按用户截图的流程（删 1 个、加 12 个）和按任务书的流程（删 Hysteria2、加 13 个）各跑一次，都失败、报“新协议安装失败，客户未做任何修改。”；只加 1 个 Reality 协议也失败——证明和“一次加 12 个”没关系，根因就是 Reality 私钥没恢复。
 - **功能测试（55 项）**：截图流程修好后一次装 12 个、客户 19 个节点、配置检查通过、Reality 私钥非空；删加同做 18 个节点；单加 1 个 Reality 协议；`all` 删除后客户记为 `none`、订阅为空、入站里没他、配置检查通过；从 `none` 用 `all` 加回 19 个；从 7 个用 `all` 加到 19 个；确认按 `n` 什么都不改；`a` 单个字母无效、重新提示；大写 `ALL` 也能删光；老客户空协议字段还是“全部”（8 个节点）；Shadowsocks 3 种协议管理员 `主密码:主密码`、客户 `主密码:客户密码`（链接、Clash、sing-box JSON 都对）；新客户直接分 Reality 协议能成；停用再启用（新开进程重新生成配置）后订阅回到 19 个。
+- **无密钥测试（10 项）**：模拟从来没装过 Reality 的机器（磁盘上没有私钥文件，`install.env` 里也没有私钥）：v1.0.39 加 2 个 Reality 协议失败、报“新协议安装失败”；v1.0.40 加 2 个 Reality 协议成功，私钥文件现生成并存回 `install.env`，客户订阅 9 个节点，配置检查通过，两个 Reality 入站的私钥都不为空。
 - **连通性（76 项次）**：真 sing-box 服务端（本版生成的配置）+ 真 sing-box 客户端，19 种协议 × 管理员/客户各走一次 HTTP 流量，**两轮都 19/19 + 19/19**：第一轮按数字多选装满 19 种，第二轮按字面 `all` 装满 19 种重测。CF 的 4 种协议测的是真实 WS/HTTP 入站（127.0.0.1 直连，隧道 + CF 边缘不在沙箱测试范围内——隧道路径 DD 上已实测通）。`all` 删除后客户订阅为空，无节点可测（功能测试已验证为空）。
-- **改动范围**：相对 v1.0.39 只改了这三件事：版本号 v1.0.39 → v1.0.40；新增 `SS_MAIN` / `SS256_MAIN` / `SS2022_MAIN` 三个变量（永远是管理员的主密码，在 `load_install_env`、`export_list`、`write_customer_subs` 读 `install.env` 的地方、以及 `ensure_empty_install_env` 生成密码后设置）；`build_link_for` 里 3 种 Shadowsocks 的链接密码改成 `主密码:用户密码`；`clash_proxy_for` 里 3 种 Shadowsocks 的 `password` 字段、和 `singbox_outbound_for` 里 3 个 SS 密码变量，同样改成 `主密码:用户密码`；`cust_install_protocols` 和 `regen_customer_configs` 里补上 Reality 私钥恢复（从 `reality_private.key` 恢复，没有且选了 Reality 协议就现生成）；修改客户节点两步支持 `all`（提示文字也改了），删光存 `none`、`cust_has_proto` 认 `none` 为“一个都没有”。入站配置（`write_inbound`）、客户记录格式、密码生成、其余 16 种协议的链接、v1.0.23 基线代码、菜单 9/13/14、Hy2 默认 200/1000、节点名 `<J>`、v1.0.26 凭证选择提示、v1.0.30–v1.0.39 的功能和修复，一个字节没动。`bash -n` 通过；版本 v1.0.40 (2026.11.29)。
+- **改动范围**：相对 v1.0.39 只改了这三件事：版本号 v1.0.39 → v1.0.40；新增 `SS_MAIN` / `SS256_MAIN` / `SS2022_MAIN` 三个变量（永远是管理员的主密码，在 `load_install_env`、`export_list`、`write_customer_subs` 读 `install.env` 的地方、以及 `ensure_empty_install_env` 生成密码后设置）；`build_link_for` 里 3 种 Shadowsocks 的链接密码改成 `主密码:用户密码`；`clash_proxy_for` 里 3 种 Shadowsocks 的 `password` 字段、和 `singbox_outbound_for` 里 3 个 SS 密码变量，同样改成 `主密码:用户密码`；`cust_install_protocols` 和 `regen_customer_configs` 里补上 Reality 私钥恢复（从 `reality_private.key` 恢复，没有就现生成；生成前同时检查已装协议和这次新加的协议）；修改客户节点两步支持 `all`（提示文字也改了），删光存 `none`、`cust_has_proto` 认 `none` 为“一个都没有”。入站配置（`write_inbound`）、客户记录格式、密码生成、其余 16 种协议的链接、v1.0.23 基线代码、菜单 9/13/14、Hy2 默认 200/1000、节点名 `<J>`、v1.0.26 凭证选择提示、v1.0.30–v1.0.39 的功能和修复，一个字节没动。`bash -n` 通过；版本 v1.0.40 (2026.11.29)。
 - **链接格式（18 项）**：`load_install_env` 后 3 个 `*_MAIN` 都是管理员主密码；管理员 3 种 Shadowsocks 链接解出来都是 `方法:主密码:主密码`；客户订阅（真流程 `write_customer_subs` 跑出来的）里 Shadowsocks 链接解出来是 `方法:主密码:客户密码`，`SS_MAIN` 还是管理员的；另外两种（SS2022-256、SS2022）的客户链接也一样是 `主密码:客户密码`；Clash 和 sing-box JSON 里的密码也是 `主密码:用户密码`；VLESS/Trojan/Hysteria2 的链接没变。
 - **真机连通（8 项）**：用 sing-box 1.14.4 起了一个本地多用户 Shadowsocks 2022 入站（顶层密码管理员主密钥，`users` 里管理员 + 客户），再用 sing-box 客户端 + socks 代理去连：管理员 `主密码:主密码` 能连上、客户 `主密码:客户密码` 能连上（SS2022 和 SS2022-256 都测了）；旧的单个密码（只给主密码、只给客户密码）都连不上，服务器日志报 `invalid request`——和 DD 上看到的一模一样。
 - **回归（98 项）**：v1.0.39 的 98 项（数据模型 20、直连入站 30、客户订阅 16、选节点 22、回归 10）原样跑过，全部通过。

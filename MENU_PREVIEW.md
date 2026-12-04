@@ -191,6 +191,8 @@ Choose an option: _
 
         Argo:     开启          2026.1.1           内存占用 8.90 MB
 
+        Argo:     try隧道失效     2026.1.1           内存占用 8.90 MB （临时隧道 xxx.trycloudflare.com）← 隧道死了时这样显示，“try隧道失效”和括号里的隧道域名是红色，固定隧道显示“固定隧道失效”
+
         Nginx:    开启          1.24.0             内存占用 5.67 MB
 ================================================================================
 
@@ -235,6 +237,8 @@ Choose an option: _
         Sing-box: Running     1.14.4             内存占用 12.34 MB  ↓1.23 MB ↑456.78 KB
 
         Argo:     Running     2026.1.1           内存占用 8.90 MB
+
+        Argo:     try tunnel dead 2026.1.1           内存占用 8.90 MB (Temporary tunnel xxx.trycloudflare.com) ← shown like this when the tunnel is dead, in red; fixed tunnels show "Fixed tunnel dead"
 
         Nginx:    Running     1.24.0             内存占用 5.67 MB
 
