@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.41 (2026.12.04)"
+MY_VERSION="v1.0.43 (2026.12.05)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -163,6 +163,7 @@ WIZ_START_PORT=""
 WIZ_SERVER_ADDR=""
 WIZ_UUID=""
 WIZ_NODE_NAME=""
+WIZ_SERVER_NAME=""   # v1.0.43: server name for the subscription profile (DD / CC / Oracle); empty = no # fragment (old behaviour)
 WIZ_CDN=""
 WIZ_SUBSCRIBE=""       # yes | no | dynamic
 WIZ_ARGO=""            # yes | no
@@ -398,7 +399,7 @@ declare -A MSG=(
   [change_config]="Modify node configuration|修改节点配置"
   [check_update]="Sync Sing-box and Argo to the latest version|同步 Sing-box 和 Argo 至最新版本"
   [update_script]="Upgrade script to the latest version|升级脚本至最新版本"
-  [test_try_tunnel]="Test temporary tunnel|临时隧道测试"
+  [test_try_tunnel]="Test tunnel status|隧道运行状况测试"
   [try_tunnel_not_enabled]="Argo is not enabled, no tunnel to test.|Argo 未开启，没有隧道可测。"
   [try_tunnel_alive_try]="Temporary tunnel is working (%s)|临时隧道正常（%s）"
   [try_tunnel_alive_fixed]="Fixed tunnel is working (%s)|固定隧道正常（%s）"
@@ -406,6 +407,12 @@ declare -A MSG=(
   [try_tunnel_dead_fixed]="Fixed tunnel is down (%s)|固定隧道失效（%s）"
   [try_tunnel_log_dead]="Argo log shows: Tunnel not found|Argo 日志显示：Tunnel not found"
   [try_tunnel_goto_menu5]="Go to menu 5 to reconfigure the Argo tunnel.|请到菜单 5 重新配置 Argo 隧道。"
+  [restore_prev_version]="Restore previous version|恢复上个版本"
+  [restore_no_backup]="No previous version available to restore.|没有可恢复的上一个版本。"
+  [restore_confirm]="Restore to %s? The current script will be replaced.|确认恢复到 %s 吗？当前脚本将被替换。"
+  [restore_running]="Restoring to %s ...|正在恢复到 %s……"
+  [restore_done]="Restored to %s.|已恢复到 %s。"
+  [restore_failed]="Restore failed; the current version is kept.|恢复失败，已保留当前版本。"
   [customer_menu]="Customer node management|客户节点管理"
   [cust_modify_nodes]="Modify customer nodes|修改客户节点"
   [cust_pick_protos]="Choose the nodes for this customer (all 19 protocols):|请选择给这个客户的节点（全部 19 种协议）："
@@ -475,7 +482,10 @@ declare -A MSG=(
   [enter_server]="Enter server address, IP or domain|请输入服务器地址（IP 或域名）"
   [enter_uuid]="Enter UUID (leave empty for a random one)|请输入 UUID（留空则随机生成）"
   [uuid_bad]="UUID must be 36 characters long, please re-enter|UUID 须为 36 位字符，请重新输入"
+  [server_name_bad]="Server name is invalid (max 20 characters; no #, ?, /, |, spaces or control characters)|服务器名称无效（最多 20 个字符，不能包含 # ? / |、空格或控制字符）"
   [enter_node_name]="Enter node name|请输入节点名称"
+  [enter_server_name]="Enter server name (e.g. DD, CC, Oracle; Enter keeps current, single space clears)|请输入服务器名称（如 DD、CC、Oracle；直接回车保持不变，单个空格清除）"
+  [enter_server_name_wizard]="Enter server name (required, e.g. DD, CC, Oracle)|请输入服务器名称（必填，如 DD、CC、Oracle）"
   [enter_cdn]="Enter preferred address / CDN domain|请输入优选地址 / CDN 域名"
   [choose_fingerprint]="Choose client fingerprint|请选择客户端指纹"
   [enter_reality_priv]="Enter Reality private key (leave empty to generate one)|请输入 Reality 私钥（留空则自动生成）"
@@ -516,6 +526,7 @@ declare -A MSG=(
   [sni_label]="Reality SNI|Reality SNI"
   [ports_label]="Listen ports|监听端口"
   [node_name_label]="Node name|节点名称"
+  [server_name_label]="Server name|服务器名称"
   [uuid_label]="UUID / Password / PSK|UUID / 密码 / PSK"
   [server_label]="Server address|服务器地址"
   [fp_label]="Client Fingerprint|客户端指纹"
@@ -1443,6 +1454,40 @@ display_name_for() {
   local n="$1" p="$2"
   if [ -z "${n//[[:space:]]/}" ]; then printf '%s' "$p"; else printf '%s %s' "$n" "$p"; fi
 }
+# v1.0.43: server-name validation, shared by the install wizard
+# and menu 6 so the two can never drift apart. The input must
+# already be trimmed (see trim_server_name): non-empty, at most 20
+# characters (utf8_len), no '#', '?', '/', '|', spaces or control
+# characters.
+trim_server_name() {
+  printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+valid_server_name() {
+  local _s="$1"
+  [ -n "$_s" ] || return 1
+  [ "$(utf8_len "$_s")" -gt 20 ] && return 1
+  case "$_s" in *'#'*|*'?'*|*"/"*|*'|'*|*" "*) return 1 ;; esac
+  [[ "$_s" =~ [[:cntrl:]] ]] && return 1
+  return 0
+}
+# v1.0.43: ask for the server name in the fresh-install wizard.
+# Required, no default: an empty or whitespace-only answer is
+# warned and re-asked until a valid name is given (note_bad_input
+# stops the install after 5 failures instead of looping forever on
+# a broken terminal). Already set (flags / config file / a previous
+# run) -> return at once and never ask again. Called only from
+# run_install(), first among the wizard prompts; never on upgrade,
+# --post-update, menu open or export_list.
+ask_wizard_server_name() {
+  if [ -n "$WIZ_SERVER_NAME" ]; then return 0; fi
+  while true; do
+    local ans=""
+    ask_line "$(tr_text enter_server_name_wizard):" ans
+    ans="$(trim_server_name "$ans")"
+    if valid_server_name "$ans"; then WIZ_SERVER_NAME="$ans"; reset_bad_input; return 0; fi
+    msg_warn "$(tr_text server_name_bad)"; note_bad_input
+  done
+}
 ask_wizard_node_name() {
   if [ -n "$WIZ_NODE_NAME" ]; then return 0; fi
   local def="<J>"
@@ -1974,6 +2019,41 @@ make_self_signed_cert() {
 # legacy /sub path rather than emitting a broken `//sub`.
 sub_prefix() {
   if [ -n "${WIZ_UUID:-}" ]; then printf '/%s/sub' "$WIZ_UUID"; else printf '/sub'; fi
+}
+# v1.0.43: subscription profile name. Proxy clients (Shadowrocket,
+# Clash/Mihomo, sing-box, V2RayNG, ...) use the URL fragment after
+# '#' as the subscription's display name, so the imported
+# subscription shows the server name (DD / CC / Oracle) instead of
+# a bare URL. The fragment is never sent to the server, so it
+# changes nothing server-side — nginx, the health checks and the
+# tunnel test all keep using fragment-free URLs. Empty server name
+# = old behaviour (no fragment at all).
+# Clean one fragment part: strip '#', '?', '/', newlines, tabs and
+# control characters; spaces become '-'.
+frag_clean() {
+  local s="$1"
+  s="$(printf '%s' "$s" | tr -d '#?/' | tr -d '\n\r\t' | tr -d '[:cntrl:]' | tr ' ' '-')"
+  printf '%s' "$s"
+}
+# Admin subscription fragment: "#<server-name>", or "" when no
+# server name is set.
+sub_name_fragment() {
+  local _s
+  _s="$(frag_clean "${WIZ_SERVER_NAME:-}")"
+  if [ -n "$_s" ]; then printf '#%s' "$_s"; else printf ''; fi
+}
+# Customer subscription fragment: "#<server-name>-<customer-name>",
+# or "" when no server name is set. The customer part is cleaned
+# (spaces become '-'), so e.g. server CC + customer 测试A gives
+# "#CC-测试A". A customer name that cleans to empty falls back to
+# just "#<server-name>".
+customer_sub_fragment() {
+  local _cname="${1:-}"
+  local _s _c
+  _s="$(frag_clean "${WIZ_SERVER_NAME:-}")"
+  [ -n "$_s" ] || { printf ''; return 0; }
+  _c="$(frag_clean "$_cname")"
+  if [ -n "$_c" ]; then printf '#%s-%s' "$_s" "$_c"; else printf '#%s' "$_s"; fi
 }
 # v1.0.24 (H-26): JSON-escaped PEM of the self-signed server
 # certificate, for embedding as sing-box's tls.certificate trust
@@ -4917,6 +4997,9 @@ export_list() {
   name="$WIZ_NODE_NAME"
   # v1.0.24 (H-21): subscription URLs carry the UUID prefix.
   local _sub="$(sub_prefix)"
+  # v1.0.43: "#<server-name>" fragment ("" when unset) — the client
+  # shows it as the subscription profile name.
+  local _frag="$(sub_name_fragment)"
   # Load the selected indexes back from install.env.
   local saved_idx=()
   # shellcheck disable=SC1091
@@ -4945,26 +5028,33 @@ export_list() {
     printf '\n\n\n'
     print_pernode_client_links "$server" "$name"
     printf '\n\n\n'
-    c_green "Subscription: http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}"
+    c_green "Subscription: http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}${_frag}"
+    # v1.0.43: tunnel form of the same subscription (same fragment).
+    # Printed only when a tunnel domain is configured; with no server
+    # name set the URL has no fragment, as before.
+    if [ -n "${WIZ_ARGO_DOMAIN:-}" ]; then
+      printf '\n\n\n'
+      c_green "Subscription (tunnel): https://${WIZ_ARGO_DOMAIN}${_sub}${_frag}"
+    fi
     printf '\n\n\n'
     c_bold 'Per-client subscriptions:'
-    c_green "  Index:         http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/index"
+    c_green "  Index:         http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/index${_frag}"
     printf '\n\n\n'
-    c_green "  V2rayN:        http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/v2rayn"
+    c_green "  V2rayN:        http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/v2rayn${_frag}"
     printf '\n\n\n'
-    c_green "  ShadowRocket:  http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/shadowrocket"
+    c_green "  ShadowRocket:  http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/shadowrocket${_frag}"
     printf '\n\n\n'
-    c_green "  Clash:         http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/clash"
+    c_green "  Clash:         http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/clash${_frag}"
     printf '\n\n\n'
-    c_green "  Clash 2:       http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/clash2"
+    c_green "  Clash 2:       http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/clash2${_frag}"
     printf '\n\n\n'
-    c_green "  sing-box:      http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/sing-box"
+    c_green "  sing-box:      http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/sing-box${_frag}"
     printf '\n\n\n'
-    c_green "  Throne:        http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/throne"
+    c_green "  Throne:        http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/throne${_frag}"
     printf '\n\n\n'
-    c_green "  QR:            http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/qr"
+    c_green "  QR:            http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/qr${_frag}"
     printf '\n\n\n'
-    c_green "  Auto:          http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/auto"
+    c_green "  Auto:          http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}/auto${_frag}"
     printf '\n\n\n'
     # v1.0.24 (H-21) breaking change: subscription links now carry
     # the UUID prefix; every old /sub link is dead. Clients must
@@ -4996,7 +5086,7 @@ export_list() {
       printf '\n'; c_bold "$(tr_text sub_not_running)"
     elif command -v qrencode >/dev/null 2>&1; then
       printf '\n'; c_bold 'Subscription QR:'
-      qrencode -t ANSIUTF8 "http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}" 2>/dev/null || true
+      qrencode -t ANSIUTF8 "http://${server}:${WIZ_NGINX_PORT:-8080}${_sub}${_frag}" 2>/dev/null || true
     fi
   fi
   # v1.0.16: show the run counter at the end of the node list too
@@ -5365,6 +5455,11 @@ write_sub_index() {
   local server="$WIZ_SERVER_ADDR" port="${WIZ_NGINX_PORT:-8080}"
   local base="http://${server}:${port}"
   local subp="$(sub_prefix)"
+  # v1.0.43: "#<server-name>" fragment ("" when unset). It goes on
+  # the subscription-format rows only — NOT on the index-page row
+  # itself and NOT on the QR <img src> (those are page navigation /
+  # an image fetch, not a subscription import).
+  local _frag="$(sub_name_fragment)"
   local out="${SB_HOME}/subscribe/index.html"
   local esc_name
   esc_name="$(printf '%s' "${WIZ_NODE_NAME:-（无前缀）}" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g')"
@@ -5394,18 +5489,18 @@ td a{color:#000;word-break:break-all}
 <table>
 <tr><th>客户端</th><th>订阅地址</th></tr>
 <tr><td>订阅中心（本页）</td><td><a href="${base}${subp}/index">${base}${subp}/index</a></td></tr>
-<tr><td>通用订阅（V2rayN / 通用）</td><td><a href="${base}${subp}">${base}${subp}</a></td></tr>
-<tr><td>V2rayN</td><td><a href="${base}${subp}/v2rayn">${base}${subp}/v2rayn</a></td></tr>
-<tr><td>ShadowRocket</td><td><a href="${base}${subp}/shadowrocket">${base}${subp}/shadowrocket</a></td></tr>
-<tr><td>Clash / Mihomo</td><td><a href="${base}${subp}/clash">${base}${subp}/clash</a></td></tr>
-<tr><td>Clash 2（自动测速 + TUN）</td><td><a href="${base}${subp}/clash2">${base}${subp}/clash2</a></td></tr>
-<tr><td>sing-box（SFI / SFA / SFM）</td><td><a href="${base}${subp}/sing-box">${base}${subp}/sing-box</a></td></tr>
-<tr><td>Throne</td><td><a href="${base}${subp}/throne">${base}${subp}/throne</a></td></tr>
-<tr><td>自适应（按客户端自动识别）</td><td><a href="${base}${subp}/auto">${base}${subp}/auto</a></td></tr>
+<tr><td>通用订阅（V2rayN / 通用）</td><td><a href="${base}${subp}${_frag}">${base}${subp}${_frag}</a></td></tr>
+<tr><td>V2rayN</td><td><a href="${base}${subp}/v2rayn${_frag}">${base}${subp}/v2rayn${_frag}</a></td></tr>
+<tr><td>ShadowRocket</td><td><a href="${base}${subp}/shadowrocket${_frag}">${base}${subp}/shadowrocket${_frag}</a></td></tr>
+<tr><td>Clash / Mihomo</td><td><a href="${base}${subp}/clash${_frag}">${base}${subp}/clash${_frag}</a></td></tr>
+<tr><td>Clash 2（自动测速 + TUN）</td><td><a href="${base}${subp}/clash2${_frag}">${base}${subp}/clash2${_frag}</a></td></tr>
+<tr><td>sing-box（SFI / SFA / SFM）</td><td><a href="${base}${subp}/sing-box${_frag}">${base}${subp}/sing-box${_frag}</a></td></tr>
+<tr><td>Throne</td><td><a href="${base}${subp}/throne${_frag}">${base}${subp}/throne${_frag}</a></td></tr>
+<tr><td>自适应（按客户端自动识别）</td><td><a href="${base}${subp}/auto${_frag}">${base}${subp}/auto${_frag}</a></td></tr>
 </table>
 <div class="qr">
 <h2>订阅二维码</h2>
-<p>扫码导入通用订阅（${base}${subp}）：</p>
+<p>扫码导入通用订阅（${base}${subp}${_frag}）：</p>
 <img src="${subp}/qr" alt="订阅二维码">
 </div>
 <p class="note">自适应地址（${subp}/auto）按客户端的 User-Agent 自动返回对应格式：Clash / Mihomo 返回 Clash YAML，SFI / SFA / SFM 返回 sing-box JSON，ShadowRocket 返回 ShadowRocket 格式，其他返回通用 base64 订阅。二维码是纯黑白高对比图，黑色 #000000、白色 #FFFFFF，无灰色抗锯齿。</p>
@@ -5421,7 +5516,10 @@ EOF
 # easy to scan. Skipped silently if qrencode is missing.
 write_sub_qr() {
   local server="$WIZ_SERVER_ADDR" port="${WIZ_NGINX_PORT:-8080}"
-  local url="http://${server}:${port}$(sub_prefix)"
+  # v1.0.43: the QR encodes the subscription URL WITH the
+  # "#<server-name>" fragment, so a client scanning it names the
+  # subscription after the server.
+  local url="http://${server}:${port}$(sub_prefix)$(sub_name_fragment)"
   if command -v qrencode >/dev/null 2>&1; then
     qrencode -t PNG -s 10 -m 4 -o "${SB_HOME}/subscribe/qr.png" "$url" 2>/dev/null || true
   fi
@@ -5447,6 +5545,7 @@ save_install_env() {
 WIZ_SERVER_ADDR='${WIZ_SERVER_ADDR}'
 WIZ_UUID='${WIZ_UUID}'
 WIZ_NODE_NAME='${WIZ_NODE_NAME}'
+WIZ_SERVER_NAME='${WIZ_SERVER_NAME}'
 WIZ_CDN='${WIZ_CDN}'
 WIZ_SUBSCRIBE='${WIZ_SUBSCRIBE}'
 WIZ_ARGO='${WIZ_ARGO}'
@@ -5789,7 +5888,7 @@ write_customer_subs() {
     # the terminal QR. Compact: lowest error correction (L), small
     # margin/module size. Skipped silently if qrencode is missing.
     if command -v qrencode >/dev/null 2>&1; then
-      qrencode -t PNG -l L -m 2 -s 8 -o "$dir/qr.png" "$(customer_sub_url "$cuuid")" 2>/dev/null || true
+      qrencode -t PNG -l L -m 2 -s 8 -o "$dir/qr.png" "$(customer_sub_url "$cuuid" "${CUST_NAMES[$i]}")" 2>/dev/null || true
     fi
   done
   WIZ_UUID="$admin_uuid"; TROJAN_PASSWORD="$admin_tp"
@@ -5868,6 +5967,9 @@ run_install() {
   ensure_jq
   detect_public_ip
   # Wizard (skipped values come from flags / config file).
+  # v1.0.43: the server name is asked FIRST, before every other
+  # wizard prompt.
+  ask_wizard_server_name
   ask_wizard_protocols
   ask_wizard_start_port
   ask_wizard_server
@@ -6762,6 +6864,7 @@ change_config_menu() {
   if [ "$has_reality" = "1" ]; then keys+=(sni); labels+=("$(tr_text sni_label)$(current_suffix "${WIZ_SNI:-$DEFAULT_TLS_HOST}")"); fi
   keys+=(ports); labels+=("$(tr_text ports_label)$(current_suffix "$(ports_display)")")
   keys+=(name); labels+=("$(tr_text node_name_label)$(current_suffix "${WIZ_NODE_NAME}")")
+  keys+=(servername); labels+=("$(tr_text server_name_label)$(current_suffix "${WIZ_SERVER_NAME}")")
   keys+=(uuid); labels+=("$(tr_text uuid_label)$(current_suffix "${WIZ_UUID}")")
   keys+=(serverip); labels+=("$(tr_text server_label)$(current_suffix "${WIZ_SERVER_ADDR}")")
   keys+=(fingerprint); labels+=("$(tr_text fp_label)$(current_suffix "${WIZ_FINGERPRINT:-chrome}")")
@@ -6814,6 +6917,32 @@ change_config_menu() {
       ask_line "$(tr_text enter_node_name):" new_name
       apply_node_name_input "$new_name" "<J>"
       save_install_env; export_list >/dev/null
+      ;;
+    servername)
+      # v1.0.43: server name for the subscription profile ("#DD" /
+      # "#CC-客户名" in the subscription URLs). Empty input keeps
+      # the current value; whitespace-only clears it (no fragment);
+      # anything over 20 chars, or containing '#', '?', '/', '|',
+      # spaces or control chars is rejected with a warning and no
+      # change. No wizard prompt and no CLI flag for this setting.
+      local new_server=""
+      ask_line "$(tr_text enter_server_name):" new_server
+      if [ -z "$new_server" ]; then
+        : # Enter: keep current, no change
+      elif [ -z "${new_server//[[:space:]]/}" ]; then
+        WIZ_SERVER_NAME=""
+        save_install_env; export_list >/dev/null
+      else
+        # v1.0.43: trim first, then the same validation as the
+        # install wizard (shared valid_server_name).
+        new_server="$(trim_server_name "$new_server")"
+        if valid_server_name "$new_server"; then
+          WIZ_SERVER_NAME="$new_server"
+          save_install_env; export_list >/dev/null
+        else
+          msg_warn "$(tr_text server_name_bad)"
+        fi
+      fi
       ;;
     uuid)
       local u=""
@@ -7894,6 +8023,17 @@ update_script() {
     msg_err "$(tr_text script_backup_failed)"
     return 1
   fi
+  # v1.0.42: keep only the most recent previous-version backup, so
+  # menu 16 (restore) always restores the version right before this
+  # one. Older installer.sh.bak-* files are removed. A manual upgrade
+  # (copying a new sing-box.sh over installer.sh) should save the
+  # same installer.sh.bak-<ver> file before overwriting it, so the
+  # restore works for manual upgrades too.
+  local _old_bak=""
+  for _old_bak in "${installer}".bak-*; do
+    [ "$_old_bak" = "$bak" ] && continue
+    [ -f "$_old_bak" ] && rm -f "$_old_bak" 2>/dev/null || true
+  done
   # v1.0.24 (H-3): an mv failure is a replace failure, not a
   # verification failure — say so, and clean up the temp file.
   mv "$tmp_new" "$installer" 2>/dev/null || { rm -f "$tmp_new" 2>/dev/null || true; msg_err "$(tr_text script_replace_failed)"; return 1; }
@@ -7978,8 +8118,117 @@ update_script() {
   printf -v done_line "$(tr_text script_updated)" "$new_ver"
   msg_ok "$done_line"
 }
+# v1.0.42 (new): restore the previous script version from the local
+# backup (menu 16). Local-only: it never downloads anything and never
+# contacts the repo, so it works offline. The backup is the
+# installer.sh.bak-<ver> file that update_script() saves before
+# replacing installer.sh (a manual upgrade should save the same file
+# before overwriting installer.sh). Only the most recent previous
+# version is kept, so there is nothing to choose — one confirm and
+# it restores. If the regen fails, the current script and config are
+# put back (same snapshot pattern as update_script).
+restore_prev_version() {
+  local installer="${SB_HOME}/installer.sh"
+  local bak="" bak_ver="" _b=""
+  # Only one backup is kept by update_script, but tolerate leftovers
+  # from older versions: pick the newest by modification time.
+  for _b in "${installer}".bak-*; do
+    [ -f "$_b" ] || continue
+    if [ -z "$bak" ] || [ "$_b" -nt "$bak" ]; then
+      bak="$_b"
+    fi
+  done
+  if [ -z "$bak" ]; then
+    msg_warn "$(tr_text restore_no_backup)"
+    return 0
+  fi
+  bak_ver="$(grep -m1 '^MY_VERSION=' "$bak" 2>/dev/null | cut -d'"' -f2)"
+  [ -z "$bak_ver" ] && bak_ver="$(basename "$bak" | sed 's/.*\.bak-//')"
+  local cur_ver=""
+  cur_ver="$(grep -m1 '^MY_VERSION=' "$installer" 2>/dev/null | cut -d'"' -f2)"
+  [ -z "$cur_ver" ] && cur_ver="$MY_VERSION"
+  if [ "$bak_ver" = "$cur_ver" ]; then
+    msg_warn "$(tr_text restore_no_backup)"
+    return 0
+  fi
+  local confirm_line=""
+  printf -v confirm_line "$(tr_text restore_confirm)" "$bak_ver"
+  if ! ask_yes_no "$confirm_line" n; then
+    return 0
+  fi
+  # Snapshot the current script and everything the regen rewrites,
+  # so a failed regen can put it all back (same pattern as
+  # update_script).
+  local tmpdir="" regen_log="" regen_rc=0 _f=""
+  tmpdir="$(mktemp -d /tmp/sing-box-restore.XXXXXX 2>/dev/null || echo "")"
+  if [ -z "$tmpdir" ] || [ ! -d "$tmpdir" ]; then
+    msg_err "$(tr_text restore_failed)"
+    return 1
+  fi
+  regen_log="${tmpdir}/regen.log"
+  if ! cp -a "$installer" "${tmpdir}/installer.sh" 2>/dev/null; then
+    rm -rf "$tmpdir" 2>/dev/null || true
+    msg_err "$(tr_text restore_failed)"
+    return 1
+  fi
+  mkdir -p "${tmpdir}/conf" "${tmpdir}/subscribe" 2>/dev/null || true
+  [ -d "$SB_CONF_DIR" ] && cp -a "${SB_CONF_DIR}/." "${tmpdir}/conf/" 2>/dev/null || true
+  [ -d "${SB_HOME}/subscribe" ] && cp -a "${SB_HOME}/subscribe/." "${tmpdir}/subscribe/" 2>/dev/null || true
+  for _f in install.env selected.env ports.env; do
+    [ -f "${SB_HOME}/${_f}" ] && cp -a "${SB_HOME}/${_f}" "${tmpdir}/${_f}" 2>/dev/null || true
+  done
+  [ -f /etc/nginx/conf.d/sing-box-sub.conf ] && cp -a /etc/nginx/conf.d/sing-box-sub.conf "${tmpdir}/sing-box-sub.conf" 2>/dev/null || true
+  local run_line=""
+  printf -v run_line "$(tr_text restore_running)" "$bak_ver"
+  c_green "$run_line"
+  if ! cp "$bak" "$installer" 2>/dev/null; then
+    rm -rf "$tmpdir" 2>/dev/null || true
+    msg_err "$(tr_text restore_failed)"
+    return 1
+  fi
+  chmod +x "$installer" 2>/dev/null || true
+  bash "$installer" --post-update >"$regen_log" 2>&1
+  regen_rc=$?
+  if [ "$regen_rc" -ne 0 ] && [ "$regen_rc" -ne 2 ]; then
+    if [ -s "$regen_log" ]; then
+      tail -20 "$regen_log"
+    fi
+    # Put the old config back first, then the current script, then
+    # reload so the running services match the restored files.
+    if [ -n "$SB_CONF_DIR" ] && [ -n "$SB_HOME" ]; then
+      rm -rf "$SB_CONF_DIR" "${SB_HOME}/subscribe" 2>/dev/null || true
+      mkdir -p "$SB_CONF_DIR" "${SB_HOME}/subscribe" 2>/dev/null || true
+      cp -a "${tmpdir}/conf/." "$SB_CONF_DIR/" 2>/dev/null || true
+      cp -a "${tmpdir}/subscribe/." "${SB_HOME}/subscribe/" 2>/dev/null || true
+      for _f in install.env selected.env ports.env; do
+        if [ -f "${tmpdir}/${_f}" ]; then
+          cp -a "${tmpdir}/${_f}" "${SB_HOME}/${_f}" 2>/dev/null || true
+        else
+          rm -f "${SB_HOME}/${_f}" 2>/dev/null || true
+        fi
+      done
+      if [ -f "${tmpdir}/sing-box-sub.conf" ]; then
+        cp -a "${tmpdir}/sing-box-sub.conf" /etc/nginx/conf.d/sing-box-sub.conf 2>/dev/null || true
+      else
+        rm -f /etc/nginx/conf.d/sing-box-sub.conf 2>/dev/null || true
+      fi
+    fi
+    cp -a "${tmpdir}/installer.sh" "$installer" 2>/dev/null || true
+    chmod +x "$installer" 2>/dev/null || true
+    svc reload sing-box 2>/dev/null || svc restart sing-box 2>/dev/null || true
+    svc reload nginx 2>/dev/null || true
+    rm -rf "$tmpdir" 2>/dev/null || true
+    msg_err "$(tr_text restore_failed)"
+    return 1
+  fi
+  rm -rf "$tmpdir" 2>/dev/null || true
+  local done_line=""
+  printf -v done_line "$(tr_text restore_done)" "$bak_ver"
+  msg_ok "$done_line"
+  return 0
+}
 # ---------------------------------------------------------------------------
-# v1.0.41 (new): manual temporary-tunnel test (menu 15). On-demand
+# v1.0.41 (new): manual tunnel test (menu 14). On-demand
 # only — it never runs on menu open and never changes anything
 # (no restart, no config change, no domain or port change). It
 # fetches the admin subscription through the tunnel domain
@@ -8421,14 +8670,37 @@ cust_pick_protos() {
   done
 }
 # Subscription URL for a customer UUID (direct + tunnel when set).
+# v1.0.43: look up a customer's display name by UUID from the
+# loaded customer arrays (used when the name was not passed in).
+# Prints nothing and returns 1 when not found.
+cust_name_for_uuid() {
+  local _u="$1" _j
+  [ -n "${CUST_UUIDS[*]:-}" ] || return 1
+  for _j in "${!CUST_UUIDS[@]}"; do
+    if [ "${CUST_UUIDS[$_j]}" = "$_u" ]; then printf '%s' "${CUST_NAMES[$_j]}"; return 0; fi
+  done
+  return 1
+}
 customer_sub_url() {
-  local cuuid="$1"
+  local cuuid="$1" _cname="${2:-}"
+  # v1.0.43: the fragment is "#<server-name>-<customer-name>".
+  if [ -z "$_cname" ]; then _cname="$(cust_name_for_uuid "$cuuid" 2>/dev/null || true)"; fi
   local server="$WIZ_SERVER_ADDR" port="${WIZ_NGINX_PORT:-8080}"
+  local _frag
+  _frag="$(customer_sub_fragment "$_cname")"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ]; then
-    printf 'https://%s/%s/sub' "$WIZ_ARGO_DOMAIN" "$cuuid"
+    printf 'https://%s/%s/sub%s' "$WIZ_ARGO_DOMAIN" "$cuuid" "$_frag"
   else
-    printf 'http://%s:%s/%s/sub' "$server" "$port" "$cuuid"
+    printf 'http://%s:%s/%s/sub%s' "$server" "$port" "$cuuid" "$_frag"
   fi
+}
+# v1.0.43: direct (non-tunnel) form of a customer's subscription
+# URL, with the same "#<server-name>-<customer-name>" fragment.
+customer_sub_url_direct() {
+  local cuuid="$1" _cname="${2:-}"
+  if [ -z "$_cname" ]; then _cname="$(cust_name_for_uuid "$cuuid" 2>/dev/null || true)"; fi
+  local server="$WIZ_SERVER_ADDR" port="${WIZ_NGINX_PORT:-8080}"
+  printf 'http://%s:%s/%s/sub%s' "$server" "$port" "$cuuid" "$(customer_sub_fragment "$_cname")"
 }
 # Print a compact terminal QR code of a customer's subscription URL
 # (v1.0.27). Same idea as the admin's Subscription QR in export_list,
@@ -8442,7 +8714,7 @@ customer_sub_url() {
 # if qrencode is missing (never fails the flow).
 print_customer_qr() {
   local cuuid="$1" url
-  url="$(customer_sub_url "$cuuid")"
+  url="$(customer_sub_url "$cuuid" "${2:-}")"
   [ -n "$url" ] || return 0
   if command -v qrencode >/dev/null 2>&1; then
     c_yellow '  订阅二维码：'
@@ -8543,11 +8815,11 @@ customer_add() {
   c_yellow "  UUID：$cuuid"
   c_yellow "  Trojan 密码：$ctp"
   c_yellow "  节点：$(customer_cf_names "$(( ${#CUST_NAMES[@]} - 1 ))")"
-  c_green "  订阅链接：$(customer_sub_url "$cuuid")"
+  c_green "  订阅链接：$(customer_sub_url "$cuuid" "$name")"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ]; then
-    c_green "  订阅链接（直连）：http://${WIZ_SERVER_ADDR}:${WIZ_NGINX_PORT:-8080}/${cuuid}/sub"
+    c_green "  订阅链接（直连）：$(customer_sub_url_direct "$cuuid" "$name")"
   fi
-  print_customer_qr "$cuuid"
+  print_customer_qr "$cuuid" "$name"
 }
 customer_toggle() {
   customer_pick || return 1
@@ -8591,11 +8863,11 @@ customer_view() {
   local idx="$PICKED_IDX"
   local name="${CUST_NAMES[$idx]}" cuuid="${CUST_UUIDS[$idx]}" ctp="${CUST_TROJAN_PWS[$idx]}"
   c_yellow "客户 $name："
-  c_green "  订阅链接：$(customer_sub_url "$cuuid")"
+  c_green "  订阅链接：$(customer_sub_url "$cuuid" "$name")"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ]; then
-    c_green "  订阅链接（直连）：http://${WIZ_SERVER_ADDR}:${WIZ_NGINX_PORT:-8080}/${cuuid}/sub"
+    c_green "  订阅链接（直连）：$(customer_sub_url_direct "$cuuid" "$name")"
   fi
-  print_customer_qr "$cuuid"
+  print_customer_qr "$cuuid" "$name"
   c_yellow '  节点：'
   local admin_uuid="$WIZ_UUID" admin_tp="$TROJAN_PASSWORD"
   local admin_hy2="$HY2_SECRET" admin_tuic="$TUIC_PASSWORD"
@@ -8970,12 +9242,15 @@ main_menu() {
       # 7. 同步 Sing-box 和 Argo 至最新版本 (cj -v)
       # 8. 升级内核、安装BBR、DD脚本 (cj -b)  9. 增加 / 删除协议 (cj -r)
       # 10. 卸载 (cj -u)  11. 安装 ArgoX 脚本  12. 安装 sba 脚本
-      # 13. 安装 TCP brutal  14. 升级脚本至最新版本 (cj --update-script)
-      #     — menu 14 is separate from menu 7 (menu 7 only upgrades
-      #     the sing-box / Argo binaries).
-      # 15. 临时隧道测试 (manual only: tests the Argo tunnel and
-      #     reports alive/dead; never auto-fixes, never runs on
-      #     menu open — if dead the user reconfigures from menu 5).
+      # 13. 安装 TCP brutal  14. 隧道运行状况测试 (manual only: tests
+      #     the Argo tunnel and reports alive/dead; never auto-fixes,
+      #     never runs on menu open — if dead the user reconfigures
+      #     from menu 5).
+      # 15. 升级脚本至最新版本 (cj --update-script) — menu 15 is
+      #     separate from menu 7 (menu 7 only upgrades the sing-box /
+      #     Argo binaries).  16. 恢复上个版本 (local only: restores the
+      #     previous script version from installer.sh.bak-<ver>;
+      #     no repo, no network).
       options=(
         "1. $(tr_text view_nodes) (cj -n)"
         "2. $(tr_text customer_menu)"
@@ -8990,11 +9265,12 @@ main_menu() {
         "11. $(tr_text argo_tool)"
         "12. $(tr_text subscribe_tool)"
         "13. $(tr_text hy2_tool)"
-        "14. $(tr_text update_script) (cj --update-script)"
-        "15. $(tr_text test_try_tunnel)"
+        "14. $(tr_text test_try_tunnel)"
+        "15. $(tr_text update_script) (cj --update-script)"
+        "16. $(tr_text restore_prev_version)"
         "0. $(tr_text exit_menu)"
       )
-      actions=(show_nodes customer_menu toggle_sb toggle_argo change_argo change_config show_version speed change_proto uninstall argo_tool sub_tool hy2_tool update_script test_try_tunnel)
+      actions=(show_nodes customer_menu toggle_sb toggle_argo change_argo change_config show_version speed change_proto uninstall argo_tool sub_tool hy2_tool test_try_tunnel update_script restore_prev_version)
     else
       options=(
         "1. $(tr_text fast_install)"
@@ -9029,8 +9305,9 @@ main_menu() {
             change_argo) change_argo_menu ;;
             change_config) change_config_menu ;;
             show_version) show_version; pause ;;
-            update_script) update_script; pause ;;
             test_try_tunnel) test_try_tunnel; pause ;;
+            update_script) update_script; pause ;;
+            restore_prev_version) restore_prev_version; pause ;;
             customer_menu) customer_menu ;;
             speed) run_speed_test; pause ;;
             change_proto) change_protocols_menu ;;
