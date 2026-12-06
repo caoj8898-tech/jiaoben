@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.43 (2026.12.05)"
+MY_VERSION="v1.0.44 (2026.12.06)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -439,6 +439,10 @@ declare -A MSG=(
   [script_updated_no_state]="Script updated to %s. There was no installed configuration to regenerate.|脚本已更新到 %s，当前没有已安装的配置需要重新生成。"
   [script_backup_failed]="Failed to back up the current script. The upgrade was not performed.|备份当前脚本失败，未执行升级。"
   [script_verify_failed]="Downloaded script failed verification. The current script was not changed.|下载的脚本校验失败，当前脚本未改动。"
+  [script_sha_missing]="Published checksum file (sing-box.sha256) not found in the repo; continuing without SHA256 verification. Upload sing-box.sha256 from the release zip next to sing-box.sh to enable it.|未在仓库中找到已发布的校验文件（sing-box.sha256），本次跳过 SHA256 校验。请把发布包里的 sing-box.sha256 上传到仓库 sing-box.sh 同一目录以启用校验。"
+  [script_sha_mismatch]="SHA256 mismatch: the downloaded script does not match the published checksum; upgrade refused.|SHA256 不匹配：下载的脚本与已发布的校验值不一致，已拒绝升级。"
+  [bin_digest_mismatch]="SHA256 mismatch for %s; refusing to install it.|%s 的 SHA256 不匹配，已拒绝安装。"
+  [bin_digest_unavailable]="Could not fetch the published checksum for %s; continuing without verification.|无法获取 %s 的已发布校验值，本次跳过校验继续安装。"
   [regen_step_failed]="Regeneration failed at step: %s|重新生成失败，步骤：%s"
   [regen_rolled_back]="The upgrade was rolled back and the old script is still installed.|本次升级已回滚，当前仍是旧版脚本。"
   [sb_latest_check_failed]="Could not check the latest sing-box version; keeping the installed one.|无法检查 sing-box 最新版本，保留已安装的版本。"
@@ -905,6 +909,95 @@ fetch_text() {
   done
   return 1
 }
+# v1.0.44: integrity helpers. Downloads are TLS-verified (curl /
+# wget check certificates; the old --no-check-certificate flags are
+# gone), but TLS only proves who served the bytes, not that they
+# are the bytes the publisher released. These helpers compare a
+# downloaded file against a published SHA256:
+#  - verify_sha256_file <file> <expected-hex>: 0 when they match.
+#  - github_asset_digest <api-url> <asset-name>: the "digest"
+#    field the GitHub release API publishes per asset
+#    ("sha256:<hex>"), or empty when the API cannot be reached.
+#  - installer_sha256_url: the published checksum file for this
+#    installer (sing-box.sha256 next to sing-box.sh in the repo).
+# All callers fail OPEN when the checksum source is unreachable
+# (warn and continue, the old behaviour) and fail CLOSED on a
+# mismatch (refuse to install), so a missing checksum can never
+# break an install, but a wrong one always stops it.
+verify_sha256_file() {
+  local file="$1" want="$2" got=""
+  [ -n "$want" ] || return 1
+  case "$want" in *[!0-9a-fA-F]*) return 1 ;; esac
+  [ "${#want}" -eq 64 ] || return 1
+  got="$(sha256sum "$file" 2>/dev/null | awk '{print $1}')"
+  [ -n "$got" ] || return 1
+  [ "$got" = "$want" ]
+}
+github_asset_digest() {
+  local api_url="$1" asset="$2" body digest
+  body="$(fetch_text "$api_url" 2>/dev/null || true)"
+  [ -n "$body" ] || return 1
+  digest="$(printf '%s' "$body" | "$(jq_bin)" -r --arg name "$asset" '.assets[]? | select(.name == $name) | .digest // empty' 2>/dev/null | head -1)"
+  digest="${digest#sha256:}"
+  [ -n "$digest" ] && printf '%s' "$digest" && return 0
+  return 1
+}
+installer_sha256_url() {
+  local url="${SB_INSTALLER_URL:-$INSTALLER_URL}"
+  case "$url" in
+    */sing-box.sh) printf '%s' "${url%/sing-box.sh}/sing-box.sha256" ;;
+    *) return 1 ;;
+  esac
+}
+# Check a downloaded file against the SHA256 digest the GitHub
+# release API publishes for it. Returns 0 when the file may be
+# used: digest matches, or no digest could be fetched (warned).
+# Returns 1 on mismatch. $1 = file, $2 = release API URL,
+# $3 = asset name.
+verify_github_digest() {
+  local file="$1" api_url="$2" asset="$3" digest="" line=""
+  digest="$(github_asset_digest "$api_url" "$asset" 2>/dev/null || true)"
+  if [ -z "$digest" ]; then
+    printf -v line "$(tr_text bin_digest_unavailable)" "$asset"
+    msg_warn "$line"
+    return 0
+  fi
+  if verify_sha256_file "$file" "$digest"; then
+    return 0
+  fi
+  printf -v line "$(tr_text bin_digest_mismatch)" "$asset"
+  msg_warn "$line"
+  return 1
+}
+# Escape a value for safe inclusion inside single quotes in a
+# sourced env file: ' becomes '\'' (close quote, escaped quote,
+# reopen quote). Values without a quote pass through unchanged.
+# v1.0.44: install.env is sourced back by load_install_env, so an
+# unescaped quote in a node name / CDN / token would break out of
+# the quoting and execute as shell code on the next run.
+sq_escape() {
+  printf '%s' "${1//\'/\'\\\'\'}"
+}
+# Harden the credential files this installer owns: 600, root-only.
+# v1.0.44: install.env, customers.env, argo_token, argo.json and
+# conf/*.json used to be created with the default umask (644,
+# world-readable), so any local user could read every node
+# credential and the Argo token. Called on every run (main) and
+# after config regeneration, so files written by older versions
+# are fixed the next time the script runs. Deliberately NOT a
+# global umask 077: that would also change the permissions of the
+# nginx-served subscription files and break the subscription.
+harden_credential_files() {
+  [ -d "${SB_HOME:-/etc/sing-box}" ] || return 0
+  local f
+  for f in "${SB_HOME}/install.env" "${SB_HOME}/customers.env" "${SB_HOME}/argo_token" "${SB_HOME}/argo.json"; do
+    [ -f "$f" ] && chmod 600 "$f" 2>/dev/null || true
+  done
+  for f in "${SB_HOME}/conf/"*.json; do
+    [ -f "$f" ] && chmod 600 "$f" 2>/dev/null || true
+  done
+  return 0
+}
 
 # ---------------------------------------------------------------------------
 # 5. System detection and dependency installation
@@ -1036,8 +1129,14 @@ ensure_jq() {
   mkdir -p "$SB_HOME"
   local jq_url="https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-${ARCH_JQ}"
   if fetch_file "$jq_url" "$SB_TMP/jq"; then
-    chmod +x "$SB_TMP/jq"
-    mv "$SB_TMP/jq" "$SB_JQ"
+    # v1.0.44: verify the binary against the SHA256 digest the
+    # GitHub release API publishes for this asset.
+    if verify_github_digest "$SB_TMP/jq" "https://api.github.com/repos/jqlang/jq/releases/tags/jq-1.7.1" "jq-linux-${ARCH_JQ}"; then
+      chmod +x "$SB_TMP/jq"
+      mv "$SB_TMP/jq" "$SB_JQ"
+    else
+      rm -f "$SB_TMP/jq" 2>/dev/null || true
+    fi
   else
     msg_warn "jq download failed; JSON editing will use the system jq if present."
   fi
@@ -1466,7 +1565,11 @@ valid_server_name() {
   local _s="$1"
   [ -n "$_s" ] || return 1
   [ "$(utf8_len "$_s")" -gt 20 ] && return 1
-  case "$_s" in *'#'*|*'?'*|*"/"*|*'|'*|*" "*) return 1 ;; esac
+  # v1.0.44: also reject shell metacharacters. The name is written
+  # into install.env (single-quoted, escaped on write) and into
+  # subscription URL fragments; a quote / backtick / $ / backslash
+  # / semicolon has no business in a server name.
+  case "$_s" in *'#'*|*'?'*|*"/"*|*'|'*|*" "*|*"'"*|*'"'*|*'`'*|*'$'*|*"\\"*|*';'*) return 1 ;; esac
   [[ "$_s" =~ [[:cntrl:]] ]] && return 1
   return 0
 }
@@ -2129,6 +2232,13 @@ install_singbox_binary() {
   if ! fetch_file "$url" "$SB_TMP/$file"; then
     die "$(tr_text download_failed)"
   fi
+  # v1.0.44: verify the tarball against the SHA256 digest the
+  # GitHub release API publishes for this asset.
+  if ! verify_github_digest "$SB_TMP/$file" "https://api.github.com/repos/SagerNet/sing-box/releases/tags/${tag}" "$file"; then
+    local _dm=""
+    printf -v _dm "$(tr_text bin_digest_mismatch)" "$file"
+    die "$_dm"
+  fi
   tar -xzf "$SB_TMP/$file" -C "$SB_TMP" 2>/dev/null || die "$(tr_text download_failed)"
   local found
   found="$(find "$SB_TMP" -name sing-box -type f | head -1)"
@@ -2149,6 +2259,12 @@ install_cloudflared() {
     arm64) url="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64" ;;
   esac
   fetch_file "$url" "$SB_TMP/cloudflared" || return 1
+  # v1.0.44: verify the binary against the SHA256 digest the
+  # GitHub release API publishes for this asset.
+  if ! verify_github_digest "$SB_TMP/cloudflared" "https://api.github.com/repos/cloudflare/cloudflared/releases/latest" "cloudflared-linux-${ARCH_SB}"; then
+    rm -f "$SB_TMP/cloudflared" 2>/dev/null || true
+    return 1
+  fi
   chmod +x "$SB_TMP/cloudflared"
   mv "$SB_TMP/cloudflared" "$SB_ARGO_BIN"
 }
@@ -2175,6 +2291,9 @@ install_singbox_binary_safe() {
   url="https://github.com/SagerNet/sing-box/releases/download/${tag}/${file}"
   mkdir -p "$SB_TMP" "$SB_HOME" || return 1
   fetch_file "$url" "$SB_TMP/$file" || return 1
+  # v1.0.44: verify the tarball against the SHA256 digest the
+  # GitHub release API publishes for this asset.
+  verify_github_digest "$SB_TMP/$file" "https://api.github.com/repos/SagerNet/sing-box/releases/tags/${tag}" "$file" || return 1
   tar -xzf "$SB_TMP/$file" -C "$SB_TMP" 2>/dev/null || return 1
   found="$(find "$SB_TMP" -name sing-box -type f | head -1)"
   [ -n "$found" ] || return 1
@@ -2327,7 +2446,10 @@ xray_installed() {
 
 get_xray_latest_version() {
   local v=""
-  v="$(wget --no-check-certificate --tries=1 --timeout=5 -qO- "https://github.com/XTLS/Xray-core/releases.atom" 2>/dev/null | sed -n '/alternate/ s#.*/tag/v\([^"]\+\)".*#\1#p' | sort -Vr | sed -n '1p')"
+  # v1.0.44: fetch the release feed with certificate verification
+  # (the old wget --no-check-certificate is gone); fetch_text
+  # already tries curl, then wget, with certificates checked.
+  v="$(fetch_text "https://github.com/XTLS/Xray-core/releases.atom" 2>/dev/null | sed -n '/alternate/ s#.*/tag/v\([^"]\+\)".*#\1#p' | sort -Vr | sed -n '1p')"
   if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "$XRAY_DEFAULT_VERSION"; fi
 }
 
@@ -2341,11 +2463,27 @@ install_xray_auto() {
   ver="$(get_xray_latest_version)"
   mkdir -p "$ARGOX_WORK_DIR" "$ARGOX_TEMP_DIR" 2>/dev/null || return 1
   zip="$ARGOX_TEMP_DIR/Xray-linux-${arch}.zip"
+  # v1.0.44: verify the zip against the SHA256 digest the GitHub
+  # release API publishes for this asset. A mismatch is refused
+  # outright; when the digest cannot be fetched at all the old
+  # checks (non-empty + unzip -tq + version smoke test) still apply.
+  local xray_digest=""
+  xray_digest="$(github_asset_digest "https://api.github.com/repos/XTLS/Xray-core/releases/tags/v${ver}" "Xray-linux-${arch}.zip" 2>/dev/null || true)"
   while [ "$i" -lt 3 ]; do
     rm -f "$zip"
     url="https://github.com/XTLS/Xray-core/releases/download/v${ver}/Xray-linux-${arch}.zip"
-    wget --no-check-certificate --tries=2 --timeout=15 -qO "$zip" "$url" 2>/dev/null
-    if [ -s "$zip" ] && unzip -tq "$zip" >/dev/null 2>&1; then break; fi
+    fetch_file "$url" "$zip" || { i=$((i+1)); sleep 2; continue; }
+    if [ -s "$zip" ] && unzip -tq "$zip" >/dev/null 2>&1; then
+      if [ -n "$xray_digest" ]; then
+        if verify_sha256_file "$zip" "$xray_digest"; then break; fi
+        local _m=""
+        printf -v _m "$(tr_text bin_digest_mismatch)" "Xray-linux-${arch}.zip"
+        msg_warn "$_m"
+        rm -f "$zip" 2>/dev/null || true
+        return 1
+      fi
+      break
+    fi
     i=$((i+1)); sleep 2
   done
   [ -s "$zip" ] && unzip -tq "$zip" >/dev/null 2>&1 || return 1
@@ -2818,7 +2956,14 @@ install_wgcf() {
     amd64) url="https://github.com/ViRb3/wgcf/releases/latest/download/wgcf_2.2.23_linux_amd64" ;;
     arm64) url="https://github.com/ViRb3/wgcf/releases/latest/download/wgcf_2.2.23_linux_arm64" ;;
   esac
-  fetch_file "$url" "$SB_TMP/wgcf" && chmod +x "$SB_TMP/wgcf" && mv "$SB_TMP/wgcf" /usr/local/bin/wgcf
+  if ! fetch_file "$url" "$SB_TMP/wgcf"; then return 1; fi
+  # v1.0.44: verify the binary against the SHA256 digest the
+  # GitHub release API publishes for this asset.
+  if ! verify_github_digest "$SB_TMP/wgcf" "https://api.github.com/repos/ViRb3/wgcf/releases/latest" "wgcf_2.2.23_linux_${ARCH_SB}"; then
+    rm -f "$SB_TMP/wgcf" 2>/dev/null || true
+    return 1
+  fi
+  chmod +x "$SB_TMP/wgcf" && mv "$SB_TMP/wgcf" /usr/local/bin/wgcf
 }
 
 # ---------------------------------------------------------------------------
@@ -2855,11 +3000,19 @@ EOS
     # with an empty --token on Alpine. Build the args from the
     # stored credential mode instead (JSON file wins over the
     # token file; neither means a try tunnel proxying nginx).
-    local argo_args=""
+    # v1.0.44: the token is passed through the TUNNEL_TOKEN
+    # environment variable (the documented equivalent of --token),
+    # not on the command line -- see write_argo_daemon. The export
+    # below is emitted into the init script and only runs when a
+    # token file exists, so JSON / try tunnels are unaffected.
+    local argo_args="" argo_env=""
     if file_has_content "$SB_ARGO_CONF"; then
       argo_args="tunnel --edge-ip-version auto --protocol http2 --no-autoupdate --config /etc/sing-box/argo.json run"
     elif file_has_content "${SB_HOME}/argo_token"; then
-      argo_args='tunnel --edge-ip-version auto --protocol http2 --no-autoupdate run --token $(cat /etc/sing-box/argo_token 2>/dev/null)'
+      argo_args="tunnel --edge-ip-version auto --protocol http2 --no-autoupdate run"
+      argo_env="if [ -s /etc/sing-box/argo_token ]; then
+    export TUNNEL_TOKEN=\"\$(cat /etc/sing-box/argo_token 2>/dev/null)\"
+fi"
     else
       argo_args="tunnel --edge-ip-version auto --protocol http2 --no-autoupdate --url http://127.0.0.1:${WIZ_NGINX_PORT:-8080}"
     fi
@@ -2873,6 +3026,7 @@ command_background="yes"
 output_log="/var/log/argo.log"
 error_log="/var/log/argo.log"
 pidfile="/var/run/argo.pid"
+${argo_env}
 depend() { need net; after sing-box; }
 start_pre() {
     [ -x /usr/local/bin/cloudflared ] || return 1
@@ -2965,7 +3119,14 @@ write_argo_daemon() {
 # /etc/sing-box/argo_token or /etc/sing-box/argo.json at start time.
 set -e
 if [ -s /etc/sing-box/argo_token ] && grep -q '[^[:space:]]' /etc/sing-box/argo_token; then
-  exec /usr/local/bin/cloudflared tunnel --edge-ip-version auto --protocol http2 --no-autoupdate run --token "\$(cat /etc/sing-box/argo_token)"
+  # v1.0.44: the token is passed through the TUNNEL_TOKEN
+  # environment variable (the documented equivalent of --token),
+  # not on the command line -- a command-line token is visible to
+  # every local user in ps / /proc/<pid>/cmdline, while the
+  # environment of a root process is only readable by root.
+  TUNNEL_TOKEN="\$(cat /etc/sing-box/argo_token)"
+  export TUNNEL_TOKEN
+  exec /usr/local/bin/cloudflared tunnel --edge-ip-version auto --protocol http2 --no-autoupdate run
 elif [ -s /etc/sing-box/argo.json ] && grep -q '[^[:space:]]' /etc/sing-box/argo.json; then
   exec /usr/local/bin/cloudflared tunnel --edge-ip-version auto --protocol http2 --no-autoupdate --config /etc/sing-box/argo.json run
 else
@@ -3084,6 +3245,8 @@ EOS
 # Re-download wrapper created by the independent sing-box installer.
 # The installer was run via a one-liner, so there is no local file to
 # copy; fetch it again from its repo URL on every run.
+# v1.0.44: the download verifies the server certificate (the old
+# wget --no-check-certificate is gone).
 # v1.0.9: download to a temp file and verify it FIRST. The old
 # version did \`exec bash <(wget -qO- URL)\`, which runs an empty
 # script and exits 0 with no message at all when the download fails
@@ -3098,7 +3261,7 @@ MY_VERSION="$MY_VERSION"
 _tmp="\$(mktemp)"
 _ok=0
 if command -v wget >/dev/null 2>&1; then
-  wget --no-check-certificate -qO "\$_tmp" "\$INSTALLER_URL" 2>/dev/null && _ok=1 || true
+  wget -qO "\$_tmp" "\$INSTALLER_URL" 2>/dev/null && _ok=1 || true
 elif command -v curl >/dev/null 2>&1; then
   curl -fsSL -o "\$_tmp" "\$INSTALLER_URL" 2>/dev/null && _ok=1 || true
 else
@@ -3175,7 +3338,7 @@ write_nginx_conf() {
       printf '    "~*throne|neko" "throne";\n'
       printf '}\n'
       printf 'server {\n    listen %s;\n    listen [::]:%s;\n    server_name _;\n' "$nginx_port" "$nginx_port"
-      printf '    location %s {\n        alias %s/subscribe/list.txt;\n        default_type text/plain;\n        add_header Content-Disposition '"'"'attachment; filename="sub.txt"'"'"';\n    }\n' "$sub_path" "$SB_HOME"
+      printf '    location = %s {\n        alias %s/subscribe/list.txt;\n        default_type text/plain;\n        add_header Content-Disposition '"'"'attachment; filename="sub.txt"'"'"';\n    }\n' "$sub_path" "$SB_HOME"
       # v1.0.27: per-customer subscription locations — one per
       # customer, /<customer-UUID>/sub serving that customer's
       # node list (subscribe/customers/<uuid>/list.txt). The
@@ -3188,7 +3351,7 @@ write_nginx_conf() {
       for _ci in "${!CUST_NAMES[@]}"; do
         _cuuid="${CUST_UUIDS[$_ci]}"
         [ -n "$_cuuid" ] || continue
-        printf '    location /%s/sub {\n        alias %s/subscribe/customers/%s/list.txt;\n        default_type text/plain;\n        add_header Content-Disposition '"'"'attachment; filename="sub.txt"'"'"';\n    }\n' "$_cuuid" "$SB_HOME" "$_cuuid"
+        printf '    location = /%s/sub {\n        alias %s/subscribe/customers/%s/list.txt;\n        default_type text/plain;\n        add_header Content-Disposition '"'"'attachment; filename="sub.txt"'"'"';\n    }\n' "$_cuuid" "$SB_HOME" "$_cuuid"
         printf '    location = /%s/sub/qr {\n        alias %s/subscribe/customers/%s/qr.png;\n        default_type image/png;\n    }\n' "$_cuuid" "$SB_HOME" "$_cuuid"
       done
       # v1.0.17: per-client subscription endpoints. These are exact
@@ -3266,7 +3429,10 @@ write_nginx_conf() {
         fi
         printf "    location %s {%s\\n        proxy_pass %s://127.0.0.1:%s;\\n        proxy_http_version 1.1;\\n        proxy_set_header Upgrade \$http_upgrade;\\n        proxy_set_header Connection \"upgrade\";\\n        proxy_set_header X-Real-IP \$remote_addr;\\n        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;\\n        proxy_set_header Host \$host;\\n        proxy_redirect off;%s\\n    }\\n" "$path" "$ws_guard" "$scheme" "$port" "$ssl_lines"
       done
-      printf '    location / {\n        return 200 "sing-box subscription server\\n";\n        add_header Content-Type text/plain;\n    }\n}\n'
+      # v1.0.44: the root location no longer answers 200 with a
+      # service banner (it only advertised the service). Unknown
+      # paths are now a plain 404.
+      printf '    location / {\n        return 404;\n    }\n}\n'
     } > /etc/nginx/conf.d/sing-box-sub.conf
   fi
 }
@@ -3907,6 +4073,7 @@ create_argo_via_api() {
     -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" \
     -d "{\"type\":\"CNAME\",\"name\":\"${domain}\",\"content\":\"${tunnel_id}.cfargotunnel.com\",\"proxied\":true}" >/dev/null 2>&1 || true
   printf '%s' "$tunnel_token" > "${SB_HOME}/argo_token"
+  chmod 600 "${SB_HOME}/argo_token" 2>/dev/null || true
   printf '%s' "$domain" > "${SB_HOME}/argo_domain"
   return 0
 }
@@ -3981,6 +4148,7 @@ setup_argo() {
           # TunnelSecret): store as-is and let cloudflared use
           # them as a config file.
           printf '%s' "$WIZ_ARGO_AUTH" > "$SB_ARGO_CONF"
+          chmod 600 "$SB_ARGO_CONF" 2>/dev/null || true
           rm -f "${SB_HOME}/argo_token"
           # H-10: record the ingress in tunnel.yml so the fixed
           # domain has a source even when the log line is missing.
@@ -3994,6 +4162,7 @@ setup_argo() {
           # the token to argo.json, where cloudflared failed to
           # parse it as YAML and the service looped on exit 1.)
           printf '%s' "$WIZ_ARGO_AUTH" > "${SB_HOME}/argo_token"
+          chmod 600 "${SB_HOME}/argo_token" 2>/dev/null || true
           rm -f "$SB_ARGO_CONF"
           ;;
         *)
@@ -5541,35 +5710,43 @@ save_install_env() {
   # (v1.0.37's customer_modify_nodes leaked ',' into this function),
   # and the SELECTED_IDX join below must always use spaces.
   local IFS=' '
+  # v1.0.44: every value goes through sq_escape. install.env is
+  # sourced back by load_install_env, so a quote in a node name,
+  # CDN or token used to break out of the quoting and execute as
+  # shell code on the next run. Values without a quote are
+  # unchanged, so existing files load exactly as before.
   cat > "${SB_HOME}/install.env" <<EOF
-WIZ_SERVER_ADDR='${WIZ_SERVER_ADDR}'
-WIZ_UUID='${WIZ_UUID}'
-WIZ_NODE_NAME='${WIZ_NODE_NAME}'
-WIZ_SERVER_NAME='${WIZ_SERVER_NAME}'
-WIZ_CDN='${WIZ_CDN}'
-WIZ_SUBSCRIBE='${WIZ_SUBSCRIBE}'
-WIZ_ARGO='${WIZ_ARGO}'
-WIZ_ARGO_AUTH='${WIZ_ARGO_AUTH}'
-WIZ_ARGO_DOMAIN='${WIZ_ARGO_DOMAIN}'
-WIZ_NGINX_PORT='${WIZ_NGINX_PORT}'
-WIZ_HY2_HOP='${WIZ_HY2_HOP}'
-WIZ_HY2_REALM='${WIZ_HY2_REALM}'
-WIZ_HY2_IGNORE='${WIZ_HY2_IGNORE:-false}'
-WIZ_HY2_UP='${WIZ_HY2_UP:-200}'
-WIZ_HY2_DOWN='${WIZ_HY2_DOWN:-1000}'
-WIZ_BIND_IFACE='${WIZ_BIND_IFACE}'
-WIZ_REALITY_PRIV='${WIZ_REALITY_PRIV}'
-WIZ_FINGERPRINT='${WIZ_FINGERPRINT}'
-WIZ_SNI='${WIZ_SNI}'
-WIZ_START_PORT='${WIZ_START_PORT}'
-REALITY_PUB_KEY='${REALITY_PUB_KEY}'
-HY2_SECRET='${HY2_SECRET}'
-SS_PASSWORD='${SS_PASSWORD}'
-SS256_PASSWORD='${SS256_PASSWORD}'
-SS2022_PASSWORD='${SS2022_PASSWORD}'
-TROJAN_PASSWORD='${TROJAN_PASSWORD}'
-TUIC_PASSWORD='${TUIC_PASSWORD}'
+WIZ_SERVER_ADDR='$(sq_escape "$WIZ_SERVER_ADDR")'
+WIZ_UUID='$(sq_escape "$WIZ_UUID")'
+WIZ_NODE_NAME='$(sq_escape "$WIZ_NODE_NAME")'
+WIZ_SERVER_NAME='$(sq_escape "$WIZ_SERVER_NAME")'
+WIZ_CDN='$(sq_escape "$WIZ_CDN")'
+WIZ_SUBSCRIBE='$(sq_escape "$WIZ_SUBSCRIBE")'
+WIZ_ARGO='$(sq_escape "$WIZ_ARGO")'
+WIZ_ARGO_AUTH='$(sq_escape "$WIZ_ARGO_AUTH")'
+WIZ_ARGO_DOMAIN='$(sq_escape "$WIZ_ARGO_DOMAIN")'
+WIZ_NGINX_PORT='$(sq_escape "$WIZ_NGINX_PORT")'
+WIZ_HY2_HOP='$(sq_escape "$WIZ_HY2_HOP")'
+WIZ_HY2_REALM='$(sq_escape "$WIZ_HY2_REALM")'
+WIZ_HY2_IGNORE='$(sq_escape "${WIZ_HY2_IGNORE:-false}")'
+WIZ_HY2_UP='$(sq_escape "${WIZ_HY2_UP:-200}")'
+WIZ_HY2_DOWN='$(sq_escape "${WIZ_HY2_DOWN:-1000}")'
+WIZ_BIND_IFACE='$(sq_escape "$WIZ_BIND_IFACE")'
+WIZ_REALITY_PRIV='$(sq_escape "$WIZ_REALITY_PRIV")'
+WIZ_FINGERPRINT='$(sq_escape "$WIZ_FINGERPRINT")'
+WIZ_SNI='$(sq_escape "$WIZ_SNI")'
+WIZ_START_PORT='$(sq_escape "$WIZ_START_PORT")'
+REALITY_PUB_KEY='$(sq_escape "$REALITY_PUB_KEY")'
+HY2_SECRET='$(sq_escape "$HY2_SECRET")'
+SS_PASSWORD='$(sq_escape "$SS_PASSWORD")'
+SS256_PASSWORD='$(sq_escape "$SS256_PASSWORD")'
+SS2022_PASSWORD='$(sq_escape "$SS2022_PASSWORD")'
+TROJAN_PASSWORD='$(sq_escape "$TROJAN_PASSWORD")'
+TUIC_PASSWORD='$(sq_escape "$TUIC_PASSWORD")'
 EOF
+  # v1.0.44: install.env holds every credential (UUIDs, passwords,
+  # Reality key, Argo token); it used to be 644 world-readable.
+  chmod 600 "${SB_HOME}/install.env" 2>/dev/null || true
   printf 'SELECTED_IDX=(%s)\n' "${SELECTED_IDX[*]}" > "${SB_HOME}/selected.env"
   : > "${SB_HOME}/ports.env"
   local idx
@@ -5667,6 +5844,9 @@ save_customers() {
   for i in "${!CUST_NAMES[@]}"; do
     printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "${CUST_NAMES[$i]}" "${CUST_UUIDS[$i]}" "${CUST_TROJAN_PWS[$i]}" "${CUST_ENABLED[$i]}" "${CUST_PROTOS[$i]:-}" "${CUST_HY2_PWS[$i]:-}" "${CUST_TUIC_PWS[$i]:-}" "${CUST_SS_PWS[$i]:-}" "${CUST_SS2022_PWS[$i]:-}" "${CUST_SS256_PWS[$i]:-}" >> "$f"
   done
+  # v1.0.44: every customer's UUID and passwords live here; it
+  # used to be 644 world-readable.
+  chmod 600 "$f" 2>/dev/null || true
 }
 # v1.0.37: does customer $1 get protocol $2 (a PROTO_TAG)? True
 # when the customer's protocol list is empty (old customers: all
@@ -7917,6 +8097,9 @@ post_update_regen() {
     printf -v line "$(tr_text regen_step_failed)" "export_list"; msg_warn "$line"
     return 1
   fi
+  # v1.0.44: the regen rewrote install.env and conf/*.json; make
+  # sure they are 600 even if an older step wrote them otherwise.
+  harden_credential_files
   return 0
 }
 # Upgrade the SCRIPT itself to the latest version from the repo
@@ -7991,6 +8174,34 @@ update_script() {
     rm -f "$tmp_new" 2>/dev/null || true
     msg_warn "$(tr_text script_verify_failed)"
     return 1
+  fi
+  # v1.0.44: verify the downloaded script against the published
+  # SHA256 (sing-box.sha256 next to sing-box.sh in the repo).
+  # A mismatch is refused outright. When the checksum file is not
+  # in the repo yet (older release zips did not include it) the
+  # upgrade proceeds as before, with a warning -- a missing
+  # checksum must never break an upgrade.
+  local _sha_url="" _sha_file="" _want_sha=""
+  _sha_url="$(installer_sha256_url 2>/dev/null || true)"
+  if [ -n "$_sha_url" ]; then
+    _sha_file="${SB_TMP}/sing-box.sha256.$$"
+    if fetch_file "$_sha_url" "$_sha_file" && [ -s "$_sha_file" ]; then
+      _want_sha="$(awk '{print $1}' "$_sha_file" 2>/dev/null | head -1)"
+      case "$_want_sha" in
+        *[!0-9a-fA-F]*|"") _want_sha="" ;;
+        *) [ "${#_want_sha}" -eq 64 ] || _want_sha="" ;;
+      esac
+    fi
+    if [ -n "$_want_sha" ]; then
+      if ! verify_sha256_file "$tmp_new" "$_want_sha"; then
+        rm -f "$tmp_new" "$_sha_file" 2>/dev/null || true
+        msg_err "$(tr_text script_sha_mismatch)"
+        return 1
+      fi
+    else
+      msg_warn "$(tr_text script_sha_missing)"
+    fi
+    rm -f "$_sha_file" 2>/dev/null || true
   fi
   if [ "$new_ver" = "$installed_ver" ]; then
     rm -f "$tmp_new" 2>/dev/null || true
@@ -8382,7 +8593,20 @@ toggle_service() {
 run_speed_test() {
   # Original behaviour: run the tcpx.sh helper directly. Kernel upgrade,
   # BBR install, DD script and speed test all live in that script.
-  bash <(wget --no-check-certificate -qO- https://raw.githubusercontent.com/ylx2016/Linux-NetSpeed/master/tcpx.sh)
+  # v1.0.44: no longer download-and-execute in one step with the
+  # certificate check disabled. Download with certificate
+  # verification, syntax-check the file first, then run it.
+  local _tcpx="${SB_TMP}/tcpx.sh" _rc=0
+  if ! fetch_file "https://raw.githubusercontent.com/ylx2016/Linux-NetSpeed/master/tcpx.sh" "$_tcpx" || [ ! -s "$_tcpx" ] || ! bash -n "$_tcpx" 2>/dev/null; then
+    rm -f "$_tcpx" 2>/dev/null || true
+    msg_warn "$(tr_text download_failed)"
+    return 1
+  fi
+  # Keep the helper's exit code: the cleanup below must not
+  # overwrite it (the old one-liner returned the helper's status).
+  bash "$_tcpx" || _rc=$?
+  rm -f "$_tcpx" 2>/dev/null || true
+  return "$_rc"
 }
 
 # ---------------------------------------------------------------------------
@@ -10182,6 +10406,10 @@ main() {
   require_root
   detect_os
   detect_arch
+  # v1.0.44: fix the permissions of credential files written by
+  # older versions (644) on every run, including the 5-minute
+  # timer runs -- cheap (a few chmod calls) and self-healing.
+  harden_credential_files
   # v1.0.19: make sure qrencode exists so the subscription QR code
   # shows on a fresh server without a manual install. Best-effort;
   # a failed install never aborts the script.
