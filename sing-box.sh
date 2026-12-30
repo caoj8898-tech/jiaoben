@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.44 (2026.12.06)"
+MY_VERSION="v1.0.45 (2026.12.31)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -4992,23 +4992,6 @@ url_encode_name() {
 # with WS as the user-required abbreviation for WebSocket (v1.0.5).
 # The query parameters (type=ws, type=http,
 # flow, security, ...) are the standard client-link format.
-# v1.0.16: true when every selected protocol is a CF protocol
-# (PROTO_CF=1: VLESS-WS-TLS, Trojan-WS, VMess-WS-TLS, Trojan-HTTP).
-# An empty selection is false. Used by the CF auto-switch: when all
-# selected protocols are CF, CF links use the tunnel domain as the
-# server instead of the preferred domain.
-cf_only_selected() {
-  local idx
-  if [ "${#SELECTED_IDX[@]}" -eq 0 ] && [ -s "${SB_HOME}/selected.env" ]; then
-    # shellcheck disable=SC1091
-    . "${SB_HOME}/selected.env"
-  fi
-  [ "${#SELECTED_IDX[@]}" -gt 0 ] || return 1
-  for idx in "${SELECTED_IDX[@]}"; do
-    [ "${PROTO_CF[$idx]:-0}" = "1" ] || return 1
-  done
-  return 0
-}
 build_link_for() {
   local idx="$1" port="$2" server="$3" name="$4" enc="" suffix=""
   # v1.0.16: a whitespace-only node name means "no prefix" — treat
@@ -5025,20 +5008,19 @@ build_link_for() {
   local sni="${WIZ_SNI:-$DEFAULT_TLS_HOST}"
   local fp="${WIZ_FINGERPRINT:-$DEFAULT_FINGERPRINT}"
   local cdn="${WIZ_CDN:-$server}"
-  # v1.0.6: when an Argo tunnel is up, CF protocols are reached
-  # through the tunnel domain, not the CDN preferred domain. The
-  # tunnel only serves 443, so CF links use the tunnel domain on
-  # 443 (query params / paths are unchanged). Without Argo, CF
-  # links keep using the CDN domain and the local port as before.
+  # v1.0.45: CF links always use the preferred domain (WIZ_CDN)
+  # as the server, whether or not any direct protocol is also
+  # installed (the v1.0.16 all-CF auto-switch to the tunnel domain
+  # is removed). Only when no preferred domain is set does the
+  # server fall back to the tunnel domain, so the address is never
+  # empty. With an Argo tunnel up the port is 443 (the tunnel only
+  # serves 443); SNI/Host stays the tunnel domain (see cf_sni
+  # below). Without Argo, CF links keep using the CDN domain and
+  # the local port as before.
   local cf_host="$cdn" cf_port="$port"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ] && { [ "${WIZ_ARGO:-no}" = "try" ] || [ "${WIZ_ARGO:-no}" = "token" ]; }; then
     cf_port="443"
-    # v1.0.16 CF auto-switch: when every selected protocol is a CF
-    # protocol, CF links use the tunnel domain itself as the server
-    # (the user asked for the tunnel address); otherwise they keep
-    # the preferred domain as the server. SNI/Host stays the tunnel
-    # domain in both cases (see cf_sni below).
-    if cf_only_selected; then cf_host="$WIZ_ARGO_DOMAIN"; fi
+    if [ -z "${WIZ_CDN:-}" ]; then cf_host="$WIZ_ARGO_DOMAIN"; fi
   fi
   # CF SNI fix: when the link goes through the Argo tunnel, the TLS SNI
   # must be the tunnel domain itself. Cloudflare edge rejects a handshake
@@ -5290,9 +5272,9 @@ clash_proxy_for() {
   local cf_host="$cdn" cf_port="$port"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ] && { [ "${WIZ_ARGO:-no}" = "try" ] || [ "${WIZ_ARGO:-no}" = "token" ]; }; then
     cf_port="443"
-    # v1.0.16 CF auto-switch: same as build_link_for — when every
-    # selected protocol is CF, use the tunnel domain as the server.
-    if cf_only_selected; then cf_host="$WIZ_ARGO_DOMAIN"; fi
+    # v1.0.45: same as build_link_for — preferred domain as the
+    # server, tunnel domain only when no preferred domain is set.
+    if [ -z "${WIZ_CDN:-}" ]; then cf_host="$WIZ_ARGO_DOMAIN"; fi
   fi
   # CF SNI fix: when the link goes through the Argo tunnel, the TLS SNI
   # must be the tunnel domain itself. Cloudflare edge rejects a handshake
@@ -5409,7 +5391,7 @@ shadowrocket_link_for() {
   local cf_host="$cdn" cf_port="$port"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ] && { [ "${WIZ_ARGO:-no}" = "try" ] || [ "${WIZ_ARGO:-no}" = "token" ]; }; then
     cf_port="443"
-    if cf_only_selected; then cf_host="$WIZ_ARGO_DOMAIN"; fi
+    if [ -z "${WIZ_CDN:-}" ]; then cf_host="$WIZ_ARGO_DOMAIN"; fi
   fi
   local cf_sni="$sni"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ] && { [ "${WIZ_ARGO:-no}" = "try" ] || [ "${WIZ_ARGO:-no}" = "token" ]; }; then
@@ -5431,7 +5413,7 @@ shadowrocket_link_for() {
 }
 # One sing-box client outbound (JSON, single line) for a protocol.
 # Mirrors build_link_for / clash_proxy_for: same server / port /
-# SNI / Reality keys / CF auto-switch, so the sing-box JSON
+# SNI / Reality keys / CF preferred-domain rule, so the sing-box JSON
 # subscription connects to the same inbounds. Names are the
 # display names (display_name_for), JSON-escaped.
 singbox_outbound_for() {
@@ -5442,7 +5424,7 @@ singbox_outbound_for() {
   local cf_host="$cdn" cf_port="$port"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ] && { [ "${WIZ_ARGO:-no}" = "try" ] || [ "${WIZ_ARGO:-no}" = "token" ]; }; then
     cf_port="443"
-    if cf_only_selected; then cf_host="$WIZ_ARGO_DOMAIN"; fi
+    if [ -z "${WIZ_CDN:-}" ]; then cf_host="$WIZ_ARGO_DOMAIN"; fi
   fi
   local cf_sni="$sni"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ] && { [ "${WIZ_ARGO:-no}" = "try" ] || [ "${WIZ_ARGO:-no}" = "token" ]; }; then

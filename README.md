@@ -1,4 +1,4 @@
-# BOSS J 一键安装脚本（v1.0.44）
+# BOSS J 一键安装脚本（v1.0.45）
 
 BOSS J 一键安装 / 管理脚本。菜单、安装流程和命令行用法对标常见的 sing-box 一键脚本，但**代码全部是重新写的**，没有复制原版脚本的代码。
 
@@ -238,7 +238,7 @@ Debian、Ubuntu、CentOS / RHEL、Alpine、Armbian、Fedora、Arch Linux，x86_6
 - **为什么要分客户端**：通用 base64 订阅在 ShadowRocket / V2rayN 里直接能导入，但 Clash / Mihomo 读不了 base64 链接，必须给 YAML；sing-box 客户端用专用 JSON 更稳。所以补了这套，通用订阅本身不动。
 - **自适应 `/<UUID>/sub/auto` 的识别规则**（按请求里的 User-Agent）：含 `clash` 或 `mihomo` → Clash YAML；含 `sing-box`、`sfa`、`sfi`、`sfm` → sing-box JSON；含 `shadowrocket` → ShadowRocket 格式；含 `throne` → Throne（base64）；其他（包括没带 User-Agent 的）→ 通用 base64。匹配不区分大小写。
 - **节点链接格式**：V2rayN / Throne 用标准链接（和通用订阅一样）；ShadowRocket 用 base64 编码的链接，VLESS + WS + TLS 和 Trojan + WS 这两个 WS 节点额外带 `obfs=websocket&obfsParam=<隧道域名>&tls=1&peer=<隧道域名>&path=...?ed=2560`；Clash / Mihomo 用 YAML proxy 条目（WS 的 `ws-opts` 路径 + Host 头、`max-early-data 2560`、`early-data-header-name Sec-WebSocket-Protocol`），4 个 CF 代理还带 `smux` + `brutal-opts`（多路复用，见上面「CF 节点提速」一节）；sing-box JSON 的 4 个 CF 出站带 `multiplex`（同样见上）。
-- **CF 自动切换同样适用**：全部已装协议都是 CF 协议时，分客户端链接里的服务器也用隧道域名；否则用优选域名；SNI/Host 始终是隧道域名。和通用订阅、Clash 的逻辑完全一致。
+- **CF 节点地址永远用优选域名**：不管装没装直连协议、是不是只装了 CF 协议，分客户端链接里的服务器都用优选域名；只有优选域名为空时才回退用隧道域名（地址不会是空的）；SNI/Host 始终是隧道域名。和通用订阅、Clash、客户节点链接的逻辑完全一致。
 - **订阅中心页**：`/<UUID>/sub/index` 是个网页，列出上面所有订阅地址，点开就能复制；下面有个订阅二维码，扫码导入通用订阅。
 - **二维码要求**：纯黑（#000000）白（#FFFFFF）高对比，没有灰色抗锯齿、没有模糊，边缘锐利；用 `qrencode` 生成，图片里只有 0 和 255 两种灰度值；生成后会用解码工具验证能扫出正确的订阅地址。
 - **qrencode 自动安装**：脚本启动时检查 `qrencode` 在不在，没有就自动装（Debian/Ubuntu 用 apt-get，CentOS/Fedora 用 dnf/yum，Alpine 用 apk，Arch 用 pacman）；装不上也不报错、不中断脚本，只是二维码那时还显示不出来，和以前一样。
@@ -348,6 +348,18 @@ bash sing-box.sh -f /root/install.conf
 ## 卸载
 
 菜单选 10 或运行 `cj -u`。和原版一样，卸载本身不做“确定吗”确认，停服务、删服务文件、清端口跳跃 NAT、按记录删防火墙规则、删 nginx 订阅配置、删 `/etc/sing-box` 和快捷命令 `/usr/local/bin/cj` 后直接完成；卸载还会停掉并删掉 `sb-sync-argo` 定时器（以前卸载后定时器还留着，每 5 分钟跑一次已经删掉的脚本）、删掉 cloudflared 和 wgcf 二进制、清掉防火墙持久化记录。注意：如果 ArgoX / sba 用的是同一个 `/usr/local/bin/cloudflared`，卸载后它们也要重装一次。过程中只问两件事（都默认不删）：装了 Nginx 时问是否一并卸载 Nginx，装了 fcgiwrap / spawn-fcgi 时问是否一并卸载。`cj -u` 命令行方式跳过这两问。
+
+## v1.0.45 改了什么
+
+只改一件事：**CF 类节点（VLESS + WS + TLS、Trojan + WS、VMess + WS + TLS、Trojan + HTTP）的地址永远用优选域名**，与是否装了直连协议无关。
+
+- 以前（v1.0.16 起）有个自动切换规则：全部已装协议都是 CF 协议时，CF 节点地址改用隧道域名，优选域名不生效；混装了直连协议才用优选域名。这一版把这个规则去掉了，只装 CF 节点也自动走优选域名，不用为了让优选生效再加一个直连协议。
+- **优选域名为空时回退隧道域名**，不会生成空地址（以前优选为空、只装 CF 时地址是隧道域名；优选为空、混装时地址会拼成服务器 IP，这一版统一回退隧道域名）。
+- **SNI/Host 不变**，始终是隧道域名；端口不变（走隧道时 443）。
+- 通用链接、Clash、ShadowRocket、sing-box JSON、客户节点链接全部同一规则。
+- 其他功能、菜单、文案、参数一个没变。
+
+测试记录：沙箱里抽出真函数跑（去掉 `main "$@"` 后 source），21 项断言全部通过——全 CF + 有优选 → 地址优选域名；全 CF + 优选空 → 地址隧道域名；混装（TUIC + CF）→ 地址优选域名、TUIC 直连不变；混装 + 优选空 → 地址隧道域名；SNI/Host 始终隧道域名；没开隧道时行为和以前一样；`bash -n` 通过。未在真机验证：升级后跑一次 `cj -n` 重新导出、手机更新订阅后看 CF 节点地址是否为优选域名，需要在已部署机器上确认。
 
 ## v1.0.44 改了什么
 
