@@ -1,4 +1,4 @@
-# BOSS J 一键安装脚本（v1.0.51）
+# BOSS J 一键安装脚本（v1.0.52）
 
 BOSS J 一键安装 / 管理脚本。菜单、安装流程和命令行用法对标常见的 sing-box 一键脚本，但**代码全部是重新写的**，没有复制原版脚本的代码。
 
@@ -354,12 +354,22 @@ bash sing-box.sh -f /root/install.conf
 
 菜单选 10 或运行 `cj -u`。和原版一样，卸载本身不做“确定吗”确认，停服务、删服务文件、清端口跳跃 NAT、按记录删防火墙规则、删 nginx 订阅配置、删 `/etc/sing-box` 和快捷命令 `/usr/local/bin/cj` 后直接完成；卸载还会停掉并删掉 `sb-sync-argo` 定时器（以前卸载后定时器还留着，每 5 分钟跑一次已经删掉的脚本）、删掉 cloudflared 和 wgcf 二进制、清掉防火墙持久化记录。注意：如果 ArgoX / sba 用的是同一个 `/usr/local/bin/cloudflared`，卸载后它们也要重装一次。过程中只问两件事（都默认不删）：装了 Nginx 时问是否一并卸载 Nginx，装了 fcgiwrap / spawn-fcgi 时问是否一并卸载。`cj -u` 命令行方式跳过这两问。
 
+## v1.0.52 改了什么
+
+只改一件事：**VMess 链接改 URI 格式，名字和其它协议一样放链接尾部**，解决小火箭里 VMess 名字前多显示一个国旗的问题。
+
+- 旧格式是 base64 JSON，名字在 ps 字段里；小火箭只吃名字位置（链接尾部 # 后面）开头的国旗变成图标，ps 里的国旗不吃、直接显示，所以四个 CF 节点里只有 VMess 名字前多一个国旗。新格式 `vmess://UUID@域名:端口?encryption=auto&security=tls&type=ws&host=…&path=/vmess-ws-tls&sni=…#国旗 名字`，小火箭显示干净名字 + 出口国图标，和 VLESS-WS、Trojan-WS 一致。
+- 真机验证过四种写法：URI 格式名字干净、图标美国旗；名字开头放 US 代码图标对但名字带 US；国旗放结尾或 ps 不放国旗，图标都按 WS 匹配成萨摩亚。所以定版 URI 格式。
+- 普通订阅、Shadowrocket 订阅、客户订阅的 VMess 链接都换新格式；Clash、sing-box 订阅不变。合并订阅（sub-merge）同步改了 VMess 输出格式，合并后的订阅同样干净。
+
+测试记录：沙箱里抽出真函数跑，5 项断言全部通过——VMess URI 链接精确格式（国旗只出现一次、编码正确），Shadowrocket 订阅同格式，关闭国旗时无国旗，无 Argo 时域名/端口正确；其余 18 个协议和 Clash、sing-box 输出与 v1.0.51 逐字节相同。
+
 ## v1.0.51 改了什么
 
 只改一件事：**修 Shadowrocket 订阅里 VMess 和 Trojan-HTTP 国旗重复两次的 bug**。
 
 - Shadowrocket 订阅生成时国旗被加了两次：VMess 的 ps 里是「🇺🇸 🇺🇸 <J> VMess-WS-TLS」，Trojan-HTTP 名字里也是两个国旗。原因是 Shadowrocket 链接生成和普通链接生成各加了一次。现在只加一次，四个 CF 节点名字都只有一个国旗。
-- 说明：小火箭会把名字开头的国旗吃掉变成左侧图标，所以 VLESS-WS、Trojan-WS 名字里看不到国旗、图标是出口国；VMess 的名字在 ps 字段里，小火箭不吃，名字前会显示一个国旗，图标同样是出口国。这是小火箭的显示方式，图标都是对的；把 VMess 的国旗去掉名字是干净了，但图标会按名字里的 WS 匹配成萨摩亚，所以保留。
+- 说明：小火箭会把名字开头的国旗吃掉变成左侧图标，所以 VLESS-WS、Trojan-WS 名字里看不到国旗、图标是出口国；VMess 的名字当时在 ps 字段里，小火箭不吃，名字前会显示一个国旗。v1.0.52 已改 VMess 链接格式解决，见下。
 
 测试记录：沙箱里抽出真函数跑，7 项断言全部通过——Shadowrocket 订阅四个 CF 节点国旗都只出现一次（VMess ps 名字精确为「🇺🇸 <J> VMess-WS-TLS」），直连节点无国旗，空节点名也只加一次；普通链接和 Clash 输出与 v1.0.50 逐字节相同，关闭国旗与 v1.0.46 相同。
 

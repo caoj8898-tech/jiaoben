@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.51 (2026.12.31)"
+MY_VERSION="v1.0.52 (2026.12.31)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -5246,9 +5246,16 @@ build_link_for() {
         "$WIZ_UUID" "$cf_host" "$cf_port" "$cf_sni" "$cf_sni" "$frag" ;;
     8) printf 'trojan://%s@%s:%s?security=tls&sni=%s&type=ws&host=%s&path=/trojan-ws#%s\n' \
         "$TROJAN_PASSWORD" "$cf_host" "$cf_port" "$cf_sni" "$cf_sni" "$frag" ;;
-    9) printf 'vmess://%s\n' \
-        "$(printf '{"v":"2","ps":"%s","add":"%s","port":"%s","id":"%s","aid":"0","scy":"auto","net":"ws","type":"none","host":"%s","path":"/vmess-ws-tls","tls":"tls"}' \
-          "$pname" "$cf_host" "$cf_port" "$WIZ_UUID" "$cf_sni" | base64 -w0)" ;;
+    # v1.0.52: VMess uses the URI form with the name in the
+    # fragment, like every other protocol, instead of the old
+    # base64-JSON "ps" form. Shadowrocket strips a leading flag
+    # emoji from fragment names into the node icon but leaves it
+    # visible in ps, so VMess was the only CF node showing the
+    # flag in its name (verified on device 2026-12-31: URI form
+    # shows clean name + correct icon; ps code-prefix and
+    # flag-suffix forms either show text or match WS as Samoa).
+    9) printf 'vmess://%s@%s:%s?encryption=auto&security=tls&type=ws&host=%s&path=/vmess-ws-tls&sni=%s#%s\n' \
+        "$WIZ_UUID" "$cf_host" "$cf_port" "$cf_sni" "$cf_sni" "$frag" ;;
     10) printf 'trojan://%s@%s:%s?security=tls&sni=%s&type=http&host=%s&path=/trojan-http#%s\n' \
         "$TROJAN_PASSWORD" "$cf_host" "$cf_port" "$cf_sni" "$cf_sni" "$frag" ;;
     11) printf 'ss://%s@%s:%s#%s\n' \
