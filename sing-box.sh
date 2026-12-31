@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.45 (2026.12.31)"
+MY_VERSION="v1.0.46 (2026.12.31)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -2460,6 +2460,15 @@ install_xray_auto() {
     arm64) arch='arm64-v8a' ;;
     *) return 1 ;;
   esac
+  # v1.0.46: unzip verifies/extracts the Xray zip below but was
+  # missing from the dependency list, so on a fresh host without
+  # it every download "failed" validation. Install it on demand
+  # here so already-installed hosts fixed by a script upgrade
+  # (menu 15) are covered too, not only fresh installs.
+  if ! command -v unzip >/dev/null 2>&1; then
+    install_deps unzip || true
+    command -v unzip >/dev/null 2>&1 || return 1
+  fi
   ver="$(get_xray_latest_version)"
   mkdir -p "$ARGOX_WORK_DIR" "$ARGOX_TEMP_DIR" 2>/dev/null || return 1
   zip="$ARGOX_TEMP_DIR/Xray-linux-${arch}.zip"
