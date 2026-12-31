@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.46 (2026.12.31)"
+MY_VERSION="v1.0.47 (2026.12.31)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -164,6 +164,7 @@ WIZ_SERVER_ADDR=""
 WIZ_UUID=""
 WIZ_NODE_NAME=""
 WIZ_SERVER_NAME=""   # v1.0.43: server name for the subscription profile (DD / CC / Oracle); empty = no # fragment (old behaviour)
+WIZ_EXIT_FLAG=""     # v1.0.47: exit-country flag emoji prefixed to CF node names on export (e.g. the US flag); empty = no prefix (old behaviour)
 WIZ_CDN=""
 WIZ_SUBSCRIBE=""       # yes | no | dynamic
 WIZ_ARGO=""            # yes | no
@@ -486,10 +487,12 @@ declare -A MSG=(
   [enter_server]="Enter server address, IP or domain|请输入服务器地址（IP 或域名）"
   [enter_uuid]="Enter UUID (leave empty for a random one)|请输入 UUID（留空则随机生成）"
   [uuid_bad]="UUID must be 36 characters long, please re-enter|UUID 须为 36 位字符，请重新输入"
-  [server_name_bad]="Server name is invalid (max 20 characters; no #, ?, /, |, spaces or control characters)|服务器名称无效（最多 20 个字符，不能包含 # ? / |、空格或控制字符）"
+  [server_name_bad]="Server name is invalid (max 20 characters; no #, ?, / or spaces or control characters)|服务器名称无效（最多 20 个字符，不能包含 # ? / |、空格或控制字符）"
   [enter_node_name]="Enter node name|请输入节点名称"
   [enter_server_name]="Enter server name (e.g. DD, CC, Oracle; Enter keeps current, single space clears)|请输入服务器名称（如 DD、CC、Oracle；直接回车保持不变，单个空格清除）"
   [enter_server_name_wizard]="Enter server name (required, e.g. DD, CC, Oracle)|请输入服务器名称（必填，如 DD、CC、Oracle）"
+  [enter_exit_flag]="Enter exit-country flag for CF node names (paste a flag emoji, e.g. 🇺🇸 or 🇬🇧; Enter keeps current, single space clears)|请输入 CF 节点出口国旗（粘贴国旗 Emoji，如 🇺🇸 或 🇬🇧；直接回车保持不变，单个空格清除）"
+  [exit_flag_bad]="Exit flag is invalid (paste one flag emoji; no spaces or # ? / characters)|出口国旗无效（请粘贴一个国旗 Emoji，不能包含空格或 # ? / |）"
   [enter_cdn]="Enter preferred address / CDN domain|请输入优选地址 / CDN 域名"
   [choose_fingerprint]="Choose client fingerprint|请选择客户端指纹"
   [enter_reality_priv]="Enter Reality private key (leave empty to generate one)|请输入 Reality 私钥（留空则自动生成）"
@@ -531,6 +534,7 @@ declare -A MSG=(
   [ports_label]="Listen ports|监听端口"
   [node_name_label]="Node name|节点名称"
   [server_name_label]="Server name|服务器名称"
+  [exit_flag_label]="CF exit flag|CF 节点出口国旗"
   [uuid_label]="UUID / Password / PSK|UUID / 密码 / PSK"
   [server_label]="Server address|服务器地址"
   [fp_label]="Client Fingerprint|客户端指纹"
@@ -1546,12 +1550,44 @@ apply_node_name_input() {
     WIZ_NODE_NAME="$ans"
   fi
 }
+# v1.0.47: exit-country flag prefix for CF node names. Clients
+# (ShadowRocket) match a flag from the node remark first: a CF
+# name containing "WS" was matched as Samoa (country code WS) and
+# showed the wrong flag, even though the exit IP never changed.
+# Putting the real exit flag emoji at the very front of the name
+# wins that match. Only the 4 CF protocols (PROTO_CF) get the
+# prefix; direct nodes keep their names untouched. The flag is a
+# per-machine setting (menu 6, WIZ_EXIT_FLAG in install.env);
+# empty means no prefix, exactly the old behaviour.
+# Prints "<flag> " for a CF protocol when a flag is set, else
+# nothing. $1 = protocol index.
+exit_flag_for() {
+  if [ -n "${WIZ_EXIT_FLAG:-}" ] && [ "${PROTO_CF[$1]:-0}" = "1" ]; then
+    printf '%s ' "$WIZ_EXIT_FLAG"
+  fi
+}
+# v1.0.47: exit-flag validation, shared by menu 6. The input must
+# already be trimmed: one flag emoji (2 regional-indicator
+# characters; up to 4 allowed), no spaces, control characters or
+# the same metacharacters valid_server_name rejects (the value is
+# written into install.env and into link fragments).
+valid_exit_flag() {
+  local _s="$1"
+  [ -n "$_s" ] || return 1
+  [ "$(utf8_len "$_s")" -gt 4 ] && return 1
+  case "$_s" in *'#'*|*'?'*|*"/"*|*'|'*|*" "*|*"'"*|*'"'*|*'`'*|*'$'*|*"\\"*|*';'*) return 1 ;; esac
+  [[ "$_s" =~ [[:cntrl:]] ]] && return 1
+  return 0
+}
 # Combine a node name and a protocol name for display. When the node
 # name is empty (or whitespace-only), the result is just the protocol
-# name — no leading space. v1.0.16.
+# name — no leading space. v1.0.16. The optional third argument is
+# the protocol index: CF protocols get the exit-flag prefix
+# (v1.0.47) so Clash / sing-box names match the link names.
 display_name_for() {
-  local n="$1" p="$2"
-  if [ -z "${n//[[:space:]]/}" ]; then printf '%s' "$p"; else printf '%s %s' "$n" "$p"; fi
+  local n="$1" p="$2" idx="${3:-}" flag=""
+  [ -n "$idx" ] && flag="$(exit_flag_for "$idx")"
+  if [ -z "${n//[[:space:]]/}" ]; then printf '%s%s' "$flag" "$p"; else printf '%s%s %s' "$flag" "$n" "$p"; fi
 }
 # v1.0.43: server-name validation, shared by the install wizard
 # and menu 6 so the two can never drift apart. The input must
@@ -4971,8 +5007,16 @@ register_warp_account() {
 # 15. Node links, subscription file and client configs
 # ---------------------------------------------------------------------------
 # URL-encode a node name for use in a link fragment.
+# v1.0.47: encode byte by byte. Under a UTF-8 locale bash counts
+# and slices by character, so a flag emoji or a Chinese name used
+# to encode as one %XX per character codepoint (%1F1FA...), which
+# no client can decode back. Pinning LC_ALL=C inside the function
+# makes ${#s} and ${s:$i:1} operate on bytes, producing proper
+# UTF-8 percent-encoding in every locale. ASCII output is
+# unchanged.
 url_encode_name() {
   local s="$1" out="" i c
+  local LC_ALL=C
   for ((i = 0; i < ${#s}; i++)); do
     c="${s:$i:1}"
     case "$c" in
@@ -5007,6 +5051,15 @@ build_link_for() {
   # it as empty so link names have no leading space (a stored/CLI
   # space must not leak one in either).
   if [ -z "${name//[[:space:]]/}" ]; then name=""; fi
+  # v1.0.47: CF nodes get the exit-flag prefix at the very front
+  # of the name (see exit_flag_for), so clients matching a flag
+  # from the remark show the real exit country instead of
+  # matching "WS" as Samoa. Direct nodes are untouched, and with
+  # no flag set the name is exactly as before.
+  local _flag="$(exit_flag_for "$idx")"
+  if [ -n "$_flag" ]; then
+    if [ -n "$name" ]; then name="${_flag}${name}"; else name="$WIZ_EXIT_FLAG"; fi
+  fi
   enc="$(url_encode_name "$name")"
   suffix="$(url_encode_name "${PROTO_LINK_NAMES[$idx]}")"
   # The "#" fragment: "<name>%20<protocol>" normally, just
@@ -5276,7 +5329,7 @@ export_list() {
 clash_proxy_for() {
   local idx="$1" port="$2" server="$3" name="$4"
   local sni="${WIZ_SNI:-$DEFAULT_TLS_HOST}" fp="${WIZ_FINGERPRINT:-$DEFAULT_FINGERPRINT}"
-  local cdn="${WIZ_CDN:-$server}" pname="$(display_name_for "$name" "${PROTO_NAMES[$idx]}")"
+  local cdn="${WIZ_CDN:-$server}" pname="$(display_name_for "$name" "${PROTO_NAMES[$idx]}" "$idx")"
   # v1.0.6: same Argo matching as build_link_for (see above).
   local cf_host="$cdn" cf_port="$port"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ] && { [ "${WIZ_ARGO:-no}" = "try" ] || [ "${WIZ_ARGO:-no}" = "token" ]; }; then
@@ -5347,7 +5400,7 @@ write_clash_yaml() {
     done
     printf 'proxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n'
     for idx in "${SELECTED_IDX[@]}"; do
-      printf '      - "%s"\n' "$(display_name_for "$name" "${PROTO_NAMES[$idx]}")"
+      printf '      - "%s"\n' "$(display_name_for "$name" "${PROTO_NAMES[$idx]}" "$idx")"
     done
     printf '      - DIRECT\n'
     printf 'rules:\n  - MATCH,PROXY\n'
@@ -5407,6 +5460,12 @@ shadowrocket_link_for() {
     cf_sni="$WIZ_ARGO_DOMAIN"
   fi
   if [ -z "${name//[[:space:]]/}" ]; then name=""; fi
+  # v1.0.47: same exit-flag prefix as build_link_for (CF nodes
+  # only), so the ShadowRocket fragment and remarks carry it too.
+  local _flag="$(exit_flag_for "$idx")"
+  if [ -n "$_flag" ]; then
+    if [ -n "$name" ]; then name="${_flag}${name}"; else name="$WIZ_EXIT_FLAG"; fi
+  fi
   local enc="" suffix="" frag="" pname=""
   enc="$(url_encode_name "$name")"
   suffix="$(url_encode_name "${PROTO_LINK_NAMES[$idx]}")"
@@ -5428,7 +5487,7 @@ shadowrocket_link_for() {
 singbox_outbound_for() {
   local idx="$1" port="$2" server="$3" name="$4"
   local sni="${WIZ_SNI:-$DEFAULT_TLS_HOST}" fp="${WIZ_FINGERPRINT:-$DEFAULT_FINGERPRINT}"
-  local cdn="${WIZ_CDN:-$server}" pname="$(display_name_for "$name" "${PROTO_NAMES[$idx]}")"
+  local cdn="${WIZ_CDN:-$server}" pname="$(display_name_for "$name" "${PROTO_NAMES[$idx]}" "$idx")"
   local jname="$(json_escape "$pname")"
   local cf_host="$cdn" cf_port="$port"
   if [ -n "${WIZ_ARGO_DOMAIN:-}" ] && { [ "${WIZ_ARGO:-no}" = "try" ] || [ "${WIZ_ARGO:-no}" = "token" ]; }; then
@@ -5534,7 +5593,7 @@ write_singbox_json() {
     [ -s "${SB_HOME}/selected.env" ] && . "${SB_HOME}/selected.env"
     for idx in "${SELECTED_IDX[@]}"; do
       local t
-      t="$(display_name_for "$name" "${PROTO_NAMES[$idx]}")"
+      t="$(display_name_for "$name" "${PROTO_NAMES[$idx]}" "$idx")"
       tags+="\"$(json_escape "$t")\", "
       [ -z "$first" ] && first="$t"
     done
@@ -5583,12 +5642,12 @@ write_clash2_yaml() {
     done
     printf 'proxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n'
     for idx in "${SELECTED_IDX[@]}"; do
-      printf '      - "%s"\n' "$(display_name_for "$name" "${PROTO_NAMES[$idx]}")"
+      printf '      - "%s"\n' "$(display_name_for "$name" "${PROTO_NAMES[$idx]}" "$idx")"
     done
     printf '      - auto\n      - DIRECT\n'
     printf '  - name: auto\n    type: url-test\n    url: http://www.gstatic.com/generate_204\n    interval: 300\n    proxies:\n'
     for idx in "${SELECTED_IDX[@]}"; do
-      printf '      - "%s"\n' "$(display_name_for "$name" "${PROTO_NAMES[$idx]}")"
+      printf '      - "%s"\n' "$(display_name_for "$name" "${PROTO_NAMES[$idx]}" "$idx")"
     done
     printf 'rules:\n  - MATCH,PROXY\n'
   } > "$out"
@@ -5711,6 +5770,7 @@ WIZ_SERVER_ADDR='$(sq_escape "$WIZ_SERVER_ADDR")'
 WIZ_UUID='$(sq_escape "$WIZ_UUID")'
 WIZ_NODE_NAME='$(sq_escape "$WIZ_NODE_NAME")'
 WIZ_SERVER_NAME='$(sq_escape "$WIZ_SERVER_NAME")'
+WIZ_EXIT_FLAG='$(sq_escape "$WIZ_EXIT_FLAG")'
 WIZ_CDN='$(sq_escape "$WIZ_CDN")'
 WIZ_SUBSCRIBE='$(sq_escape "$WIZ_SUBSCRIBE")'
 WIZ_ARGO='$(sq_escape "$WIZ_ARGO")'
@@ -7036,6 +7096,7 @@ change_config_menu() {
   keys+=(ports); labels+=("$(tr_text ports_label)$(current_suffix "$(ports_display)")")
   keys+=(name); labels+=("$(tr_text node_name_label)$(current_suffix "${WIZ_NODE_NAME}")")
   keys+=(servername); labels+=("$(tr_text server_name_label)$(current_suffix "${WIZ_SERVER_NAME}")")
+  keys+=(exitflag); labels+=("$(tr_text exit_flag_label)$(current_suffix "${WIZ_EXIT_FLAG}")")
   keys+=(uuid); labels+=("$(tr_text uuid_label)$(current_suffix "${WIZ_UUID}")")
   keys+=(serverip); labels+=("$(tr_text server_label)$(current_suffix "${WIZ_SERVER_ADDR}")")
   keys+=(fingerprint); labels+=("$(tr_text fp_label)$(current_suffix "${WIZ_FINGERPRINT:-chrome}")")
@@ -7112,6 +7173,31 @@ change_config_menu() {
           save_install_env; export_list >/dev/null
         else
           msg_warn "$(tr_text server_name_bad)"
+        fi
+      fi
+      ;;
+    exitflag)
+      # v1.0.47: exit-country flag prefixed to CF node names on
+      # export (see exit_flag_for). Empty input keeps the current
+      # value; whitespace-only clears it (no prefix, old
+      # behaviour); anything that is not one short flag token is
+      # rejected with a warning and no change. Re-exporting is
+      # enough: node names live only in the exported links and
+      # subscription files, no inbound or service changes.
+      local new_flag=""
+      ask_line "$(tr_text enter_exit_flag):" new_flag
+      if [ -z "$new_flag" ]; then
+        : # Enter: keep current, no change
+      elif [ -z "${new_flag//[[:space:]]/}" ]; then
+        WIZ_EXIT_FLAG=""
+        save_install_env; export_list >/dev/null
+      else
+        new_flag="$(trim_server_name "$new_flag")"
+        if valid_exit_flag "$new_flag"; then
+          WIZ_EXIT_FLAG="$new_flag"
+          save_install_env; export_list >/dev/null
+        else
+          msg_warn "$(tr_text exit_flag_bad)"
         fi
       fi
       ;;
