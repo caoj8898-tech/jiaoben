@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.48 (2026.12.31)"
+MY_VERSION="v1.0.49 (2026.12.31)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -164,7 +164,7 @@ WIZ_SERVER_ADDR=""
 WIZ_UUID=""
 WIZ_NODE_NAME=""
 WIZ_SERVER_NAME=""   # v1.0.43: server name for the subscription profile (DD / CC / Oracle); empty = no # fragment (old behaviour)
-WIZ_EXIT_FLAG=""     # v1.0.47: exit-country flag emoji prefixed to CF node names on export (e.g. the US flag); empty = no prefix (old behaviour)
+WIZ_EXIT_FLAG=""     # v1.0.47: exit-country flag emoji prefixed to CF node names on export; v1.0.49: empty = auto-detect from exit IP and save, "off" = disabled, flag = manual/detected (never overwritten)
 WIZ_CDN=""
 WIZ_SUBSCRIBE=""       # yes | no | dynamic
 WIZ_ARGO=""            # yes | no
@@ -491,12 +491,13 @@ declare -A MSG=(
   [enter_node_name]="Enter node name|请输入节点名称"
   [enter_server_name]="Enter server name (e.g. DD, CC, Oracle; Enter keeps current, single space clears)|请输入服务器名称（如 DD、CC、Oracle；直接回车保持不变，单个空格清除）"
   [enter_server_name_wizard]="Enter server name (required, e.g. DD, CC, Oracle)|请输入服务器名称（必填，如 DD、CC、Oracle）"
-  [enter_exit_flag]="Enter exit-country flag for CF node names (paste a flag emoji, e.g. 🇺🇸 or 🇬🇧; type auto to detect from the exit IP; Enter keeps current, single space clears)|请输入 CF 节点出口国旗（粘贴国旗 Emoji，如 🇺🇸 或 🇬🇧；输入 auto 按出口 IP 自动检测；直接回车保持不变，单个空格清除）"
+  [enter_exit_flag]="CF exit flag is auto-detected from the exit IP; paste a flag emoji to correct it (e.g. 🇺🇸 or 🇬🇧), type auto to re-detect, off to disable; Enter keeps current|CF 节点出口国旗按出口 IP 自动检测；不对就粘贴国旗 Emoji 修正（如 🇺🇸 或 🇬🇧），输入 auto 重新检测，off 关闭；直接回车保持不变"
   [exit_flag_bad]="Exit flag is invalid (paste one flag emoji; no spaces or # ? / characters)|出口国旗无效（请粘贴一个国旗 Emoji，不能包含空格或 # ? / |）"
   [exit_flag_detecting]="Detecting exit country...|正在检测出口国家……"
   [exit_flag_detected]="Detected exit IP %s, country %s, flag %s|检测到出口 IP %s，国家 %s，国旗 %s"
-  [exit_flag_confirm]="Save this flag? (y/N)|保存这个国旗吗？(y/N)"
   [exit_flag_detect_failed]="Detection failed (no geo source reachable); paste a flag emoji manually instead.|自动检测失败（查不到出口国家），请手动粘贴国旗 Emoji。"
+  [exit_flag_value_auto]="auto-detect|自动检测"
+  [exit_flag_value_off]="off|关闭"
   [enter_cdn]="Enter preferred address / CDN domain|请输入优选地址 / CDN 域名"
   [choose_fingerprint]="Choose client fingerprint|请选择客户端指纹"
   [enter_reality_priv]="Enter Reality private key (leave empty to generate one)|请输入 Reality 私钥（留空则自动生成）"
@@ -1561,12 +1562,14 @@ apply_node_name_input() {
 # Putting the real exit flag emoji at the very front of the name
 # wins that match. Only the 4 CF protocols (PROTO_CF) get the
 # prefix; direct nodes keep their names untouched. The flag is a
-# per-machine setting (menu 6, WIZ_EXIT_FLAG in install.env);
-# empty means no prefix, exactly the old behaviour.
+# per-machine setting (menu 6, WIZ_EXIT_FLAG in install.env),
+# auto-detected from the exit IP when unset (v1.0.49, see
+# ensure_exit_flag); "off" means the user disabled it, and a
+# manually pasted flag is never overwritten by detection.
 # Prints "<flag> " for a CF protocol when a flag is set, else
 # nothing. $1 = protocol index.
 exit_flag_for() {
-  if [ -n "${WIZ_EXIT_FLAG:-}" ] && [ "${PROTO_CF[$1]:-0}" = "1" ]; then
+  if [ -n "${WIZ_EXIT_FLAG:-}" ] && [ "$WIZ_EXIT_FLAG" != "off" ] && [ "${PROTO_CF[$1]:-0}" = "1" ]; then
     printf '%s ' "$WIZ_EXIT_FLAG"
   fi
 }
@@ -1595,28 +1598,24 @@ flag_from_country_code() {
   printf "\\360\\237\\207\\$(printf '%03o' $((166 + a - 65)))\\360\\237\\207\\$(printf '%03o' $((166 + b - 65)))"
 }
 # v1.0.48: detect the exit country from this server's public
-# egress IP, for menu 6 "auto". Sets DETECTED_EXIT_IP / _CODE /
-# _FLAG and returns 0; returns 1 when no source answers with a
-# valid country code. Sources in order: Cloudflare trace,
-# ip-api, ip.sb; each query is time-bounded so the menu cannot
-# hang. The query leaves on the server's own default route, not
+# egress IP. Sets DETECTED_EXIT_IP / _CODE / _FLAG and returns 0;
+# returns 1 when no source answers with a valid country code.
+# Sources in order: Cloudflare trace, ip-api, ip.sb; each query
+# is time-bounded ($1 seconds, default 8) so callers cannot hang.
+# The query leaves on the server's own default route, not
 # through sing-box, so a WARP or custom-route exit does not skew
-# the result. Nothing is saved here: the menu shows the detected
-# IP / country / flag and only saves after the user confirms, so
-# a broadcast or misregistered IP (geo databases reporting the
-# registration country instead of the machine's real location)
-# can always be overridden by pasting a flag manually. Export
-# never detects: the saved flag is the only source of truth.
+# the result.
 detect_exit_flag() {
+  local timeout="${1:-8}"
   DETECTED_EXIT_IP=""; DETECTED_EXIT_CODE=""; DETECTED_EXIT_FLAG=""
   local body="" ip="" code=""
-  body="$(curl -fsS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
+  body="$(curl -fsS --max-time "$timeout" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
   if [ -n "$body" ]; then
     ip="$(printf '%s\n' "$body" | sed -n 's/^ip=//p' | head -1)"
     code="$(printf '%s\n' "$body" | sed -n 's/^loc=//p' | head -1)"
   fi
   if ! [[ "$code" =~ ^[A-Z]{2}$ ]] || [ "$code" = "XX" ]; then
-    body="$(curl -fsS --max-time 8 'http://ip-api.com/json/?fields=status,countryCode,query' 2>/dev/null || true)"
+    body="$(curl -fsS --max-time "$timeout" 'http://ip-api.com/json/?fields=status,countryCode,query' 2>/dev/null || true)"
     ip=""; code=""
     if [ -n "$body" ]; then
       code="$(printf '%s' "$body" | sed -n 's/.*"countryCode"[[:space:]]*:[[:space:]]*"\([A-Z][A-Z]\)".*/\1/p')"
@@ -1624,7 +1623,7 @@ detect_exit_flag() {
     fi
   fi
   if ! [[ "$code" =~ ^[A-Z]{2}$ ]]; then
-    body="$(curl -fsS --max-time 8 https://api.ip.sb/geoip 2>/dev/null || true)"
+    body="$(curl -fsS --max-time "$timeout" https://api.ip.sb/geoip 2>/dev/null || true)"
     ip=""; code=""
     if [ -n "$body" ]; then
       code="$(printf '%s' "$body" | sed -n 's/.*"country_code"[[:space:]]*:[[:space:]]*"\([A-Z][A-Z]\)".*/\1/p')"
@@ -1636,6 +1635,45 @@ detect_exit_flag() {
   DETECTED_EXIT_CODE="$code"
   DETECTED_EXIT_FLAG="$(flag_from_country_code "$code")"
   [ -n "$DETECTED_EXIT_FLAG" ] || return 1
+  return 0
+}
+# v1.0.49: persist WIZ_EXIT_FLAG into install.env with a targeted
+# line update. save_install_env cannot be used from export_list:
+# it rewrites selected.env / ports.env from globals that export
+# never loaded, which would clobber them. This touches only the
+# one line (append when absent, replace when present) and keeps
+# the file at mode 600 like save_install_env does.
+save_exit_flag() {
+  local f="${SB_HOME}/install.env"
+  [ -s "$f" ] || return 1
+  local line="WIZ_EXIT_FLAG='$(sq_escape "$WIZ_EXIT_FLAG")'"
+  if grep -q '^WIZ_EXIT_FLAG=' "$f" 2>/dev/null; then
+    local tmp="${f}.tmp.$$"
+    grep -v '^WIZ_EXIT_FLAG=' "$f" > "$tmp" && printf '%s\n' "$line" >> "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+  else
+    printf '%s\n' "$line" >> "$f" || return 1
+  fi
+  chmod 600 "$f" 2>/dev/null || true
+  return 0
+}
+# v1.0.49: automatic exit flag, minimal human intervention. When
+# the flag has never been set (empty: fresh install, or an older
+# install.env without the line), detect it from the exit IP,
+# save it, and say what was detected so a wrong result (broadcast
+# or misregistered IP) is visible and can be corrected by pasting
+# a flag in menu 6. A saved flag — detected or manual — and the
+# explicit "off" are never overwritten, and detection runs only
+# while unset, so exports stay offline once the flag exists.
+# Detection failure changes nothing and is retried on the next
+# export. $1 = per-source timeout seconds (default 8).
+ensure_exit_flag() {
+  [ -n "${WIZ_EXIT_FLAG:-}" ] && return 0
+  detect_exit_flag "${1:-8}" || return 1
+  WIZ_EXIT_FLAG="$DETECTED_EXIT_FLAG"
+  save_exit_flag || true
+  local detected_line=""
+  printf -v detected_line "$(tr_text exit_flag_detected)" "${DETECTED_EXIT_IP:-?}" "$DETECTED_EXIT_CODE" "$DETECTED_EXIT_FLAG"
+  msg_info "$detected_line"
   return 0
 }
 # Combine a node name and a protocol name for display. When the node
@@ -5255,6 +5293,13 @@ export_list() {
   . "${SB_HOME}/install.env"
   # v1.0.40: admin main passwords for the iPSK client links.
   SS_MAIN="$SS_PASSWORD"; SS256_MAIN="$SS256_PASSWORD"; SS2022_MAIN="$SS2022_PASSWORD"
+  # v1.0.49: auto-detect the CF exit flag once, while it has
+  # never been set (fresh install / upgrade from before v1.0.47),
+  # so node names carry it with zero human steps. Short timeout:
+  # export must not stall; failure just exports without a flag
+  # and retries next time. A saved flag or explicit "off" is
+  # never touched (see ensure_exit_flag).
+  ensure_exit_flag 4 || true
   # v1.0.21: refresh the brutal flag before regenerating the
   # subscriptions, so the multiplex blocks in clash.yaml /
   # clash2.yaml / sing-box.json carry the same brutal value as
@@ -7146,6 +7191,14 @@ current_suffix() {
 # "No change was made." and returns to the main menu.
 change_config_menu() {
   load_install_env || { msg_err "$(tr_text not_installed)"; return 1; }
+  # v1.0.49: if the exit flag has never been set, detect and
+  # save it before showing the menu (and refresh the exported
+  # subscriptions), so the label shows the real flag instead of
+  # a pending state. No-op once a flag or "off" is saved.
+  if [ -z "${WIZ_EXIT_FLAG:-}" ] && ensure_exit_flag 8; then
+    export_list >/dev/null
+    load_install_env || true
+  fi
   local -a keys=() labels=()
   local has_ws=0 has_reality=0
   if proto_selected 7 || proto_selected 8 || proto_selected 9 || proto_selected 12; then has_ws=1; fi
@@ -7155,7 +7208,12 @@ change_config_menu() {
   keys+=(ports); labels+=("$(tr_text ports_label)$(current_suffix "$(ports_display)")")
   keys+=(name); labels+=("$(tr_text node_name_label)$(current_suffix "${WIZ_NODE_NAME}")")
   keys+=(servername); labels+=("$(tr_text server_name_label)$(current_suffix "${WIZ_SERVER_NAME}")")
-  keys+=(exitflag); labels+=("$(tr_text exit_flag_label)$(current_suffix "${WIZ_EXIT_FLAG}")")
+  local exit_flag_disp="$WIZ_EXIT_FLAG"
+  case "$WIZ_EXIT_FLAG" in
+    "") exit_flag_disp="$(tr_text exit_flag_value_auto)" ;;
+    off) exit_flag_disp="$(tr_text exit_flag_value_off)" ;;
+  esac
+  keys+=(exitflag); labels+=("$(tr_text exit_flag_label)$(current_suffix "$exit_flag_disp")")
   keys+=(uuid); labels+=("$(tr_text uuid_label)$(current_suffix "${WIZ_UUID}")")
   keys+=(serverip); labels+=("$(tr_text server_label)$(current_suffix "${WIZ_SERVER_ADDR}")")
   keys+=(fingerprint); labels+=("$(tr_text fp_label)$(current_suffix "${WIZ_FINGERPRINT:-chrome}")")
@@ -7237,39 +7295,32 @@ change_config_menu() {
       ;;
     exitflag)
       # v1.0.47: exit-country flag prefixed to CF node names on
-      # export (see exit_flag_for). Empty input keeps the current
-      # value; whitespace-only clears it (no prefix, old
-      # behaviour); anything that is not one short flag token is
-      # rejected with a warning and no change. Re-exporting is
-      # enough: node names live only in the exported links and
+      # export (see exit_flag_for). v1.0.49: fully automatic by
+      # default — the flag is detected from the exit IP and saved
+      # without asking (ensure_exit_flag on export / menu open);
+      # this item is only the correction path. Paste a flag to
+      # override a wrong detection (manual always wins and is
+      # never overwritten), "auto" re-detects and saves at once,
+      # "off" or whitespace-only disables the prefix for good,
+      # Enter keeps the current value. Re-exporting is enough:
+      # node names live only in the exported links and
       # subscription files, no inbound or service changes.
       local new_flag=""
       ask_line "$(tr_text enter_exit_flag):" new_flag
       if [ -z "$new_flag" ]; then
         : # Enter: keep current, no change
-      elif [ -z "${new_flag//[[:space:]]/}" ]; then
-        WIZ_EXIT_FLAG=""
+      elif [ -z "${new_flag//[[:space:]]/}" ] || [ "$(printf '%s' "$(trim_server_name "$new_flag")" | tr '[:upper:]' '[:lower:]')" = "off" ]; then
+        WIZ_EXIT_FLAG="off"
         save_install_env; export_list >/dev/null
       elif [ "$(printf '%s' "$(trim_server_name "$new_flag")" | tr '[:upper:]' '[:lower:]')" = "auto" ]; then
-        # v1.0.48: auto-detect from the exit IP, show what was
-        # found, and save only after an explicit yes. A broadcast
-        # or misregistered IP can make geo databases report the
-        # wrong country; declining here and pasting a flag
-        # manually always wins. Detection failure changes nothing.
         msg_info "$(tr_text exit_flag_detecting)"
-        if detect_exit_flag; then
-          local detected_line="" confirm=""
+        if detect_exit_flag 8; then
+          local detected_line=""
           printf -v detected_line "$(tr_text exit_flag_detected)" "${DETECTED_EXIT_IP:-?}" "$DETECTED_EXIT_CODE" "$DETECTED_EXIT_FLAG"
           msg_info "$detected_line"
-          ask_line "$(tr_text exit_flag_confirm):" confirm
-          case "$confirm" in
-            y|Y)
-              WIZ_EXIT_FLAG="$DETECTED_EXIT_FLAG"
-              save_install_env; export_list >/dev/null
-              msg_ok "$(tr_text config_saved)"
-              ;;
-            *) msg_info "$(tr_text no_change)" ;;
-          esac
+          WIZ_EXIT_FLAG="$DETECTED_EXIT_FLAG"
+          save_install_env; export_list >/dev/null
+          msg_ok "$(tr_text config_saved)"
         else
           msg_warn "$(tr_text exit_flag_detect_failed)"
         fi
