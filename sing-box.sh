@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.47 (2026.12.31)"
+MY_VERSION="v1.0.48 (2026.12.31)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -491,8 +491,12 @@ declare -A MSG=(
   [enter_node_name]="Enter node name|请输入节点名称"
   [enter_server_name]="Enter server name (e.g. DD, CC, Oracle; Enter keeps current, single space clears)|请输入服务器名称（如 DD、CC、Oracle；直接回车保持不变，单个空格清除）"
   [enter_server_name_wizard]="Enter server name (required, e.g. DD, CC, Oracle)|请输入服务器名称（必填，如 DD、CC、Oracle）"
-  [enter_exit_flag]="Enter exit-country flag for CF node names (paste a flag emoji, e.g. 🇺🇸 or 🇬🇧; Enter keeps current, single space clears)|请输入 CF 节点出口国旗（粘贴国旗 Emoji，如 🇺🇸 或 🇬🇧；直接回车保持不变，单个空格清除）"
+  [enter_exit_flag]="Enter exit-country flag for CF node names (paste a flag emoji, e.g. 🇺🇸 or 🇬🇧; type auto to detect from the exit IP; Enter keeps current, single space clears)|请输入 CF 节点出口国旗（粘贴国旗 Emoji，如 🇺🇸 或 🇬🇧；输入 auto 按出口 IP 自动检测；直接回车保持不变，单个空格清除）"
   [exit_flag_bad]="Exit flag is invalid (paste one flag emoji; no spaces or # ? / characters)|出口国旗无效（请粘贴一个国旗 Emoji，不能包含空格或 # ? / |）"
+  [exit_flag_detecting]="Detecting exit country...|正在检测出口国家……"
+  [exit_flag_detected]="Detected exit IP %s, country %s, flag %s|检测到出口 IP %s，国家 %s，国旗 %s"
+  [exit_flag_confirm]="Save this flag? (y/N)|保存这个国旗吗？(y/N)"
+  [exit_flag_detect_failed]="Detection failed (no geo source reachable); paste a flag emoji manually instead.|自动检测失败（查不到出口国家），请手动粘贴国旗 Emoji。"
   [enter_cdn]="Enter preferred address / CDN domain|请输入优选地址 / CDN 域名"
   [choose_fingerprint]="Choose client fingerprint|请选择客户端指纹"
   [enter_reality_priv]="Enter Reality private key (leave empty to generate one)|请输入 Reality 私钥（留空则自动生成）"
@@ -1577,6 +1581,61 @@ valid_exit_flag() {
   [ "$(utf8_len "$_s")" -gt 4 ] && return 1
   case "$_s" in *'#'*|*'?'*|*"/"*|*'|'*|*" "*|*"'"*|*'"'*|*'`'*|*'$'*|*"\\"*|*';'*) return 1 ;; esac
   [[ "$_s" =~ [[:cntrl:]] ]] && return 1
+  return 0
+}
+# v1.0.48: flag emoji from a two-letter country code. Regional
+# indicator symbols U+1F1E6..U+1F1FF encode in UTF-8 as the four
+# bytes F0 9F 87 A6..BF, the last byte being 0xA6 + (letter - A),
+# so a flag is just two of those sequences. Prints nothing and
+# returns 1 for anything that is not exactly [A-Z]{2}.
+flag_from_country_code() {
+  local code="$1" a b
+  [[ "$code" =~ ^[A-Z]{2}$ ]] || return 1
+  a=$(printf '%d' "'${code:0:1}"); b=$(printf '%d' "'${code:1:1}")
+  printf "\\360\\237\\207\\$(printf '%03o' $((166 + a - 65)))\\360\\237\\207\\$(printf '%03o' $((166 + b - 65)))"
+}
+# v1.0.48: detect the exit country from this server's public
+# egress IP, for menu 6 "auto". Sets DETECTED_EXIT_IP / _CODE /
+# _FLAG and returns 0; returns 1 when no source answers with a
+# valid country code. Sources in order: Cloudflare trace,
+# ip-api, ip.sb; each query is time-bounded so the menu cannot
+# hang. The query leaves on the server's own default route, not
+# through sing-box, so a WARP or custom-route exit does not skew
+# the result. Nothing is saved here: the menu shows the detected
+# IP / country / flag and only saves after the user confirms, so
+# a broadcast or misregistered IP (geo databases reporting the
+# registration country instead of the machine's real location)
+# can always be overridden by pasting a flag manually. Export
+# never detects: the saved flag is the only source of truth.
+detect_exit_flag() {
+  DETECTED_EXIT_IP=""; DETECTED_EXIT_CODE=""; DETECTED_EXIT_FLAG=""
+  local body="" ip="" code=""
+  body="$(curl -fsS --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)"
+  if [ -n "$body" ]; then
+    ip="$(printf '%s\n' "$body" | sed -n 's/^ip=//p' | head -1)"
+    code="$(printf '%s\n' "$body" | sed -n 's/^loc=//p' | head -1)"
+  fi
+  if ! [[ "$code" =~ ^[A-Z]{2}$ ]] || [ "$code" = "XX" ]; then
+    body="$(curl -fsS --max-time 8 'http://ip-api.com/json/?fields=status,countryCode,query' 2>/dev/null || true)"
+    ip=""; code=""
+    if [ -n "$body" ]; then
+      code="$(printf '%s' "$body" | sed -n 's/.*"countryCode"[[:space:]]*:[[:space:]]*"\([A-Z][A-Z]\)".*/\1/p')"
+      ip="$(printf '%s' "$body" | sed -n 's/.*"query"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+    fi
+  fi
+  if ! [[ "$code" =~ ^[A-Z]{2}$ ]]; then
+    body="$(curl -fsS --max-time 8 https://api.ip.sb/geoip 2>/dev/null || true)"
+    ip=""; code=""
+    if [ -n "$body" ]; then
+      code="$(printf '%s' "$body" | sed -n 's/.*"country_code"[[:space:]]*:[[:space:]]*"\([A-Z][A-Z]\)".*/\1/p')"
+      ip="$(printf '%s' "$body" | sed -n 's/.*"ip"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+    fi
+  fi
+  [[ "$code" =~ ^[A-Z]{2}$ ]] || return 1
+  DETECTED_EXIT_IP="$ip"
+  DETECTED_EXIT_CODE="$code"
+  DETECTED_EXIT_FLAG="$(flag_from_country_code "$code")"
+  [ -n "$DETECTED_EXIT_FLAG" ] || return 1
   return 0
 }
 # Combine a node name and a protocol name for display. When the node
@@ -7191,6 +7250,29 @@ change_config_menu() {
       elif [ -z "${new_flag//[[:space:]]/}" ]; then
         WIZ_EXIT_FLAG=""
         save_install_env; export_list >/dev/null
+      elif [ "$(printf '%s' "$(trim_server_name "$new_flag")" | tr '[:upper:]' '[:lower:]')" = "auto" ]; then
+        # v1.0.48: auto-detect from the exit IP, show what was
+        # found, and save only after an explicit yes. A broadcast
+        # or misregistered IP can make geo databases report the
+        # wrong country; declining here and pasting a flag
+        # manually always wins. Detection failure changes nothing.
+        msg_info "$(tr_text exit_flag_detecting)"
+        if detect_exit_flag; then
+          local detected_line="" confirm=""
+          printf -v detected_line "$(tr_text exit_flag_detected)" "${DETECTED_EXIT_IP:-?}" "$DETECTED_EXIT_CODE" "$DETECTED_EXIT_FLAG"
+          msg_info "$detected_line"
+          ask_line "$(tr_text exit_flag_confirm):" confirm
+          case "$confirm" in
+            y|Y)
+              WIZ_EXIT_FLAG="$DETECTED_EXIT_FLAG"
+              save_install_env; export_list >/dev/null
+              msg_ok "$(tr_text config_saved)"
+              ;;
+            *) msg_info "$(tr_text no_change)" ;;
+          esac
+        else
+          msg_warn "$(tr_text exit_flag_detect_failed)"
+        fi
       else
         new_flag="$(trim_server_name "$new_flag")"
         if valid_exit_flag "$new_flag"; then
