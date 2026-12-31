@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.50 (2026.12.31)"
+MY_VERSION="v1.0.51 (2026.12.31)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -5604,6 +5604,11 @@ shadowrocket_link_for() {
   if [ -z "${name//[[:space:]]/}" ]; then name=""; fi
   # v1.0.47: same exit-flag prefix as build_link_for (CF nodes
   # only), so the ShadowRocket fragment and remarks carry it too.
+  # v1.0.51: keep the original name for the build_link_for
+  # fallback below — it prepends the flag itself, and passing
+  # the already-flagged name gave VMess (ps) and Trojan-HTTP
+  # (fragment) a double flag in the ShadowRocket subscription.
+  local orig_name="$name"
   local _flag="$(exit_flag_for "$idx")"
   if [ -n "$_flag" ]; then
     if [ -n "$name" ]; then name="${_flag}${name}"; else name="$WIZ_EXIT_FLAG"; fi
@@ -5618,7 +5623,7 @@ shadowrocket_link_for() {
         "$WIZ_UUID" "$cf_host" "$cf_port" "$cf_sni" "$cf_sni" "$remarks" "$cf_sni" "$cf_sni" "$frag" ;;
     8) printf 'trojan://%s@%s:%s?security=tls&sni=%s&type=ws&host=%s&path=/trojan-ws?ed=2560&remarks=%s&obfs=websocket&obfsParam=%s&tls=1&peer=%s#%s\n' \
         "$TROJAN_PASSWORD" "$cf_host" "$cf_port" "$cf_sni" "$cf_sni" "$remarks" "$cf_sni" "$cf_sni" "$frag" ;;
-    *) build_link_for "$idx" "$port" "$server" "$name" ;;
+    *) build_link_for "$idx" "$port" "$server" "$orig_name" ;;
   esac
 }
 # One sing-box client outbound (JSON, single line) for a protocol.

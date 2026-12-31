@@ -1,4 +1,4 @@
-# BOSS J 一键安装脚本（v1.0.50）
+# BOSS J 一键安装脚本（v1.0.51）
 
 BOSS J 一键安装 / 管理脚本。菜单、安装流程和命令行用法对标常见的 sing-box 一键脚本，但**代码全部是重新写的**，没有复制原版脚本的代码。
 
@@ -353,6 +353,15 @@ bash sing-box.sh -f /root/install.conf
 ## 卸载
 
 菜单选 10 或运行 `cj -u`。和原版一样，卸载本身不做“确定吗”确认，停服务、删服务文件、清端口跳跃 NAT、按记录删防火墙规则、删 nginx 订阅配置、删 `/etc/sing-box` 和快捷命令 `/usr/local/bin/cj` 后直接完成；卸载还会停掉并删掉 `sb-sync-argo` 定时器（以前卸载后定时器还留着，每 5 分钟跑一次已经删掉的脚本）、删掉 cloudflared 和 wgcf 二进制、清掉防火墙持久化记录。注意：如果 ArgoX / sba 用的是同一个 `/usr/local/bin/cloudflared`，卸载后它们也要重装一次。过程中只问两件事（都默认不删）：装了 Nginx 时问是否一并卸载 Nginx，装了 fcgiwrap / spawn-fcgi 时问是否一并卸载。`cj -u` 命令行方式跳过这两问。
+
+## v1.0.51 改了什么
+
+只改一件事：**修 Shadowrocket 订阅里 VMess 和 Trojan-HTTP 国旗重复两次的 bug**。
+
+- Shadowrocket 订阅生成时国旗被加了两次：VMess 的 ps 里是「🇺🇸 🇺🇸 <J> VMess-WS-TLS」，Trojan-HTTP 名字里也是两个国旗。原因是 Shadowrocket 链接生成和普通链接生成各加了一次。现在只加一次，四个 CF 节点名字都只有一个国旗。
+- 说明：小火箭会把名字开头的国旗吃掉变成左侧图标，所以 VLESS-WS、Trojan-WS 名字里看不到国旗、图标是出口国；VMess 的名字在 ps 字段里，小火箭不吃，名字前会显示一个国旗，图标同样是出口国。这是小火箭的显示方式，图标都是对的；把 VMess 的国旗去掉名字是干净了，但图标会按名字里的 WS 匹配成萨摩亚，所以保留。
+
+测试记录：沙箱里抽出真函数跑，7 项断言全部通过——Shadowrocket 订阅四个 CF 节点国旗都只出现一次（VMess ps 名字精确为「🇺🇸 <J> VMess-WS-TLS」），直连节点无国旗，空节点名也只加一次；普通链接和 Clash 输出与 v1.0.50 逐字节相同，关闭国旗与 v1.0.46 相同。
 
 ## v1.0.50 改了什么
 
