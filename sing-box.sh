@@ -30,7 +30,7 @@
 # ---------------------------------------------------------------------------
 # 1. Metadata and global defaults
 # ---------------------------------------------------------------------------
-MY_VERSION="v1.0.49 (2026.12.31)"
+MY_VERSION="v1.0.50 (2026.12.31)"
 MY_NAME="sing-box installer (independent build)"
 # The URL this installer is downloaded from. `cj` re-fetches the
 # installer from here when the script was run via a one-liner, because
@@ -491,8 +491,9 @@ declare -A MSG=(
   [enter_node_name]="Enter node name|请输入节点名称"
   [enter_server_name]="Enter server name (e.g. DD, CC, Oracle; Enter keeps current, single space clears)|请输入服务器名称（如 DD、CC、Oracle；直接回车保持不变，单个空格清除）"
   [enter_server_name_wizard]="Enter server name (required, e.g. DD, CC, Oracle)|请输入服务器名称（必填，如 DD、CC、Oracle）"
-  [enter_exit_flag]="CF exit flag is auto-detected from the exit IP; paste a flag emoji to correct it (e.g. 🇺🇸 or 🇬🇧), type auto to re-detect, off to disable; Enter keeps current|CF 节点出口国旗按出口 IP 自动检测；不对就粘贴国旗 Emoji 修正（如 🇺🇸 或 🇬🇧），输入 auto 重新检测，off 关闭；直接回车保持不变"
-  [exit_flag_bad]="Exit flag is invalid (paste one flag emoji; no spaces or # ? / characters)|出口国旗无效（请粘贴一个国旗 Emoji，不能包含空格或 # ? / |）"
+  [enter_exit_flag]="CF exit flag is auto-detected from the exit IP; to correct it type a country code (GB, US, JP) or country name, auto to re-detect, off to disable; Enter keeps current|CF 节点出口国旗按出口 IP 自动检测；不对就输入国家代码（如 GB、US、JP）或国家名（如 英国、美国、日本）修正，auto 重新检测，off 关闭；直接回车保持不变"
+  [exit_flag_saved_code]="Exit flag saved for country %s|已保存 %s 的国旗"
+  [exit_flag_bad]="Not recognized: type a country code (GB, US, JP), a country name, auto, or off.|没认出来：请输入国家代码（如 GB、US、JP）、国家名（如 英国）、auto 或 off。"
   [exit_flag_detecting]="Detecting exit country...|正在检测出口国家……"
   [exit_flag_detected]="Detected exit IP %s, country %s, flag %s|检测到出口 IP %s，国家 %s，国旗 %s"
   [exit_flag_detect_failed]="Detection failed (no geo source reachable); paste a flag emoji manually instead.|自动检测失败（查不到出口国家），请手动粘贴国旗 Emoji。"
@@ -1596,6 +1597,43 @@ flag_from_country_code() {
   [[ "$code" =~ ^[A-Z]{2}$ ]] || return 1
   a=$(printf '%d' "'${code:0:1}"); b=$(printf '%d' "'${code:1:1}")
   printf "\\360\\237\\207\\$(printf '%03o' $((166 + a - 65)))\\360\\237\\207\\$(printf '%03o' $((166 + b - 65)))"
+}
+# v1.0.50: reverse of flag_from_country_code, for display. Many
+# terminals (FinalShell included) render flag emoji as tofu
+# boxes, so menus show the country code next to the flag; the
+# code is recovered from the flag's UTF-8 bytes (byte 4 and 8
+# are 0xA6 + letter offset). Prints the code, or nothing when
+# the value is not a regional-indicator flag.
+flag_to_country_code() {
+  local flag="$1" b4 b8
+  local LC_ALL=C
+  [ "${#flag}" = "8" ] || return 1
+  b4=$(printf '%d' "'${flag:3:1}"); b8=$(printf '%d' "'${flag:7:1}")
+  [ "$b4" -ge 166 ] && [ "$b4" -le 191 ] && [ "$b8" -ge 166 ] && [ "$b8" -le 191 ] || return 1
+  printf "\\$(printf '%03o' $((65 + b4 - 166)))\\$(printf '%03o' $((65 + b8 - 166)))"
+}
+# v1.0.50: common VPS countries by Chinese name, so correcting a
+# wrong auto-detected flag never means hunting for a flag emoji
+# to paste (which terminals often cannot even display). Menu 6
+# also accepts the two-letter code directly for anything not in
+# this list. Prints the code, returns 1 for unknown names.
+country_code_for_name() {
+  case "$1" in
+    美国) echo US ;; 英国) echo GB ;; 日本) echo JP ;; 香港) echo HK ;;
+    台湾) echo TW ;; 新加坡) echo SG ;; 德国) echo DE ;; 法国) echo FR ;;
+    荷兰) echo NL ;; 加拿大) echo CA ;; 澳大利亚|澳洲) echo AU ;; 韩国) echo KR ;;
+    印度) echo IN ;; 巴西) echo BR ;; 瑞典) echo SE ;; 瑞士) echo CH ;;
+    意大利) echo IT ;; 西班牙) echo ES ;; 波兰) echo PL ;; 芬兰) echo FI ;;
+    挪威) echo NO ;; 丹麦) echo DK ;; 爱尔兰) echo IE ;; 奥地利) echo AT ;;
+    比利时) echo BE ;; 捷克) echo CZ ;; 匈牙利) echo HU ;; 葡萄牙) echo PT ;;
+    希腊) echo GR ;; 土耳其) echo TR ;; 俄罗斯) echo RU ;; 乌克兰) echo UA ;;
+    泰国) echo TH ;; 越南) echo VN ;; 马来西亚) echo MY ;; 印度尼西亚|印尼) echo ID ;;
+    菲律宾) echo PH ;; 新西兰) echo NZ ;; 南非) echo ZA ;; 墨西哥) echo MX ;;
+    阿根廷) echo AR ;; 智利) echo CL ;; 哥伦比亚) echo CO ;; 阿联酋) echo AE ;;
+    沙特|沙特阿拉伯) echo SA ;; 以色列) echo IL ;; 埃及) echo EG ;;
+    尼日利亚) echo NG ;; 肯尼亚) echo KE ;; 中国) echo CN ;;
+    *) return 1 ;;
+  esac
 }
 # v1.0.48: detect the exit country from this server's public
 # egress IP. Sets DETECTED_EXIT_IP / _CODE / _FLAG and returns 0;
@@ -7212,6 +7250,13 @@ change_config_menu() {
   case "$WIZ_EXIT_FLAG" in
     "") exit_flag_disp="$(tr_text exit_flag_value_auto)" ;;
     off) exit_flag_disp="$(tr_text exit_flag_value_off)" ;;
+    *)
+      # Terminals without flag-emoji fonts show tofu boxes;
+      # the country code next to the flag stays readable.
+      local exit_flag_code=""
+      exit_flag_code="$(flag_to_country_code "$WIZ_EXIT_FLAG" || true)"
+      [ -n "$exit_flag_code" ] && exit_flag_disp="$WIZ_EXIT_FLAG ($exit_flag_code)"
+      ;;
   esac
   keys+=(exitflag); labels+=("$(tr_text exit_flag_label)$(current_suffix "$exit_flag_disp")")
   keys+=(uuid); labels+=("$(tr_text uuid_label)$(current_suffix "${WIZ_UUID}")")
@@ -7298,9 +7343,9 @@ change_config_menu() {
       # export (see exit_flag_for). v1.0.49: fully automatic by
       # default — the flag is detected from the exit IP and saved
       # without asking (ensure_exit_flag on export / menu open);
-      # this item is only the correction path. Paste a flag to
-      # override a wrong detection (manual always wins and is
-      # never overwritten), "auto" re-detects and saves at once,
+      # this item is only the correction path. Type a country
+      # code or name to override a wrong detection (manual always
+      # wins and is never overwritten), "auto" re-detects and saves at once,
       # "off" or whitespace-only disables the prefix for good,
       # Enter keeps the current value. Re-exporting is enough:
       # node names live only in the exported links and
@@ -7325,8 +7370,25 @@ change_config_menu() {
           msg_warn "$(tr_text exit_flag_detect_failed)"
         fi
       else
+        # v1.0.50: correction by country code (GB) or Chinese
+        # country name （英国）, converted to the flag here —
+        # nobody should have to find a flag emoji to paste, and
+        # many terminals render flags as tofu boxes anyway. A
+        # pasted flag emoji is still accepted.
         new_flag="$(trim_server_name "$new_flag")"
-        if valid_exit_flag "$new_flag"; then
+        local flag_code=""
+        if [[ "$new_flag" =~ ^[A-Za-z]{2}$ ]]; then
+          flag_code="$(printf '%s' "$new_flag" | tr '[:lower:]' '[:upper:]')"
+        else
+          flag_code="$(country_code_for_name "$new_flag" || true)"
+        fi
+        if [ -n "$flag_code" ]; then
+          WIZ_EXIT_FLAG="$(flag_from_country_code "$flag_code")"
+          save_install_env; export_list >/dev/null
+          local saved_line=""
+          printf -v saved_line "$(tr_text exit_flag_saved_code)" "$flag_code"
+          msg_ok "$saved_line"
+        elif valid_exit_flag "$new_flag"; then
           WIZ_EXIT_FLAG="$new_flag"
           save_install_env; export_list >/dev/null
         else
